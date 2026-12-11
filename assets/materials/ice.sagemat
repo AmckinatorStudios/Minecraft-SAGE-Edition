@@ -1,0 +1,8 @@
+{
+  "cull": "back",
+  "opacity": 0.80,
+  "vertexShader": "assets/shaders/chunk.vert",
+  "fragmentShader": "assets/shaders/chunk.frag",
+  "textures": {"uAtlas":"sagecraft_atlas","uLightCells":"sagecraft_lightmap"},
+  "params": {"uIceSurface":1.0}
+}

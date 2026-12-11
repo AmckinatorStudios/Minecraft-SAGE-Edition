@@ -1,0 +1,9 @@
+{
+  "cull": "none",
+  "vertexShader": "assets/shaders/celestial.vert",
+  "fragmentShader": "assets/shaders/menu_panorama.frag",
+  "textures": {
+    "uPanorama": "assets/ui/panorama/panorama_1.png"
+  },
+  "params": {}
+}

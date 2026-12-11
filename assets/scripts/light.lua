@@ -26,20 +26,37 @@ local absorb, emit = B.absorb, B.emit
 local raw, setRaw = W.raw, W.setRaw
 
 -- Клетка очереди одним числом: x, z — со сдвигом в положительные, y — 8 бит.
-local OFF = 1 << 20
-local function pack(x, y, z) return ((x + OFF) << 29) | ((z + OFF) << 8) | y end
+local OLD_OFF,OLD_MASK=1<<20,(1<<21)-1
+local OFF,MASK=1<<25,(1<<26)-1
+local function pack(x,y,z)
+    if W.version==2 then return ((x+OLD_OFF)<<29)|((z+OLD_OFF)<<8)|y end
+    return ((x+OFF)<<34)|((z+OFF)<<8)|y
+end
 local function unpackXYZ(p)
-    return ((p >> 29) & 0x1FFFFF) - OFF, p & 0xFF, ((p >> 8) & 0x1FFFFF) - OFF
+    if W.version==2 then return ((p>>29)&OLD_MASK)-OLD_OFF,p&255,((p>>8)&OLD_MASK)-OLD_OFF end
+    return ((p>>34)&MASK)-OFF,p&255,((p>>8)&MASK)-OFF
 end
 
+local doubleShape=B.doubleShape
+local function opacityOf(v)
+    local id=v & ID_MASK
+    return (v >> W.META_SHIFT) & 8 ~= 0 and doubleShape[id] and 15 or absorb[id]
+end
+
+L.opacityOf = opacityOf
 local DIRS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 
 L.markDirty = true   -- во время первичного освещения меши ещё не построены
 
+local ice = B.byName.ice.id
+L.iceMeltLevel = 12 - absorb[ice]
 local function setChannel(x, y, z, v, shift, level)
     local nv = (v & ~(15 << shift)) | (level << shift)
     setRaw(x, y, z, nv)
     if L.markDirty then W.markDirty(x, y, z) end
+    if shift==BLK and level>=L.iceMeltLevel and (v & ID_MASK)==ice and L.onWarmIce then
+        L.onWarmIce(pack(x,y,z))
+    end
 end
 
 -- Заливка: из каждой клетки очереди свет течёт в соседей, где его меньше.
@@ -63,7 +80,7 @@ local function spread(queue, shift, isSky)
                     if ny >= 0 and ny < W.HEIGHT then
                         local nv = raw(nx, ny, nz)
                         if nv then
-                            local a = absorb[nv & ID_MASK]
+                            local a = opacityOf(nv)
                             if a < 15 then
                                 local nl
                                 if isSky and d == 4 and level == 15 and a == 1 then nl = 15
@@ -131,7 +148,7 @@ function L.lightChunk(c)
                 local i = lx + lz * 16 + (y & 15) * 256 + 1
                 local v = s[i]
                 local id = v & ID_MASK
-                local a = absorb[id]
+                local a = opacityOf(v)
                 if a >= 15 then level = 0
                 elseif a > 1 then level = math.max(0, level - a) end
                 local e = emit[id]
@@ -145,21 +162,36 @@ function L.lightChunk(c)
     end
     -- Волна неба: в очередь — клетки неба рядом с тёмными (края навесов, входы
     -- пещер, вода). Проверять каждую — дешевле, чем гнать волну от всех.
-    for lz = 0, 15 do
-        for lx = 0, 15 do
-            for y = 0, topY do
-                local v = c.sec[y >> 4][lx + lz * 16 + (y & 15) * 256 + 1]
-                local level = (v >> SKY) & 15
-                if level > 1 then
-                    local x, z = bx + lx, bz + lz
-                    for d = 1, 6 do
-                        if d ~= 3 then
-                            local dir = DIRS[d]
-                            local nv = raw(x + dir[1], y + dir[2], z + dir[3])
-                            if nv and ((nv >> SKY) & 15) < level - 1 and absorb[nv & ID_MASK] < 15 then
-                                skyQ[#skyQ + 1] = pack(x, y, z)
-                                break
-                            end
+    -- Look at packed section data directly on the hot interior path.
+    -- Only the four chunk edges need a world lookup. The seed order is
+    -- unchanged (z,x,y), as are the five admissible directions.
+    local sec=c.sec
+    local function darker(v,level)
+        return v and ((v>>SKY)&15)<level-1 and opacityOf(v)<15
+    end
+    for lz=0,15 do
+        for lx=0,15 do
+            local x,z=bx+lx,bz+lz
+            local base=lx+lz*16+1
+            for sy=0,c.top do
+                local section=sec[sy]
+                local below=sec[sy-1]
+                for ly=0,15 do
+                    local i=base+ly*256
+                    local level=(section[i]>>SKY)&15
+                    if level>1 then
+                        local y=sy*16+ly
+                        local x1,x0,z1,z0,bottom
+                        if lx<15 then x1=section[i+1] else x1=raw(x+1,y,z) end
+                        if lx>0 then x0=section[i-1] else x0=raw(x-1,y,z) end
+                        if lz<15 then z1=section[i+16] else z1=raw(x,y,z+1) end
+                        if lz>0 then z0=section[i-16] else z0=raw(x,y,z-1) end
+                        if ly>0 then bottom=section[i-256]
+                        elseif below then bottom=below[base+15*256]
+                        else bottom=10 end
+                        if darker(x1,level) or darker(x0,level) or darker(bottom,level)
+                            or darker(z1,level) or darker(z0,level) then
+                            skyQ[#skyQ+1]=pack(x,y,z)
                         end
                     end
                 end
@@ -216,7 +248,7 @@ function L.update(x, y, z)
             refillQ[#refillQ + 1] = pack(x, y, z)
         end
         -- Прозрачная клетка под открытым небом снова получает 15 сверху.
-        if absorb[id] < 15 then
+        if opacityOf(v) < 15 then
             for d = 1, 6 do
                 local dir = DIRS[d]
                 local nx, ny, nz = x + dir[1], y + dir[2], z + dir[3]

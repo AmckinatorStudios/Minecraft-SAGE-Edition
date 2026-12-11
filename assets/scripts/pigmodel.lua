@@ -123,7 +123,12 @@ function PM.create()
     r.head = part("Pig Head", r.headGroup, ms.head)
     r.body = part("Pig Body", r.bodyGroup, ms.body)
     r.legs = {}
-    for i = 1, 4 do r.legs[i] = part("Pig Leg " .. i, r.bodyGroup, ms.leg) end
+    for i = 1, 4 do
+        local o = part("Pig Leg " .. i, r.bodyGroup, ms.leg)
+        local p = PM.LEG_PIVOTS[i]
+        o.Transform.Position = Vec3(L(p[1], p[2], p[3]))
+        r.legs[i] = o
+    end
     r.parts = {r.head, r.body, r.legs[1], r.legs[2], r.legs[3], r.legs[4]}
     r.mat = PM.MAT
     return r
@@ -148,14 +153,18 @@ function PM.pose(r, s)
 
     -- Группы: взрослая — точка модели на 1.5 блока выше ног; поросёнок —
     -- голова на (0, 4, 4) единиц модели, тело и ноги — вдвое меньше.
-    if s.child then
-        r.headGroup.Transform.Position = Vec3(0, 1.5 - 4 / 16, 4 / 16)
-        r.bodyGroup.Transform.Position = Vec3(0, 0.75, 0)
-        r.bodyGroup.Transform.Scale = Vec3(0.5, 0.5, 0.5)
-    else
-        r.headGroup.Transform.Position = Vec3(0, 1.5, 0)
-        r.bodyGroup.Transform.Position = Vec3(0, 1.5, 0)
-        r.bodyGroup.Transform.Scale = Vec3(1, 1, 1)
+    if r.child ~= s.child then
+        r.child = s.child
+        r.body.Transform.Position = Vec3(L(0, 11, 2))
+        if s.child then
+            r.headGroup.Transform.Position = Vec3(0, 1.5 - 4 / 16, 4 / 16)
+            r.bodyGroup.Transform.Position = Vec3(0, 0.75, 0)
+            r.bodyGroup.Transform.Scale = Vec3(0.5, 0.5, 0.5)
+        else
+            r.headGroup.Transform.Position = Vec3(0, 1.5, 0)
+            r.bodyGroup.Transform.Position = Vec3(0, 1.5, 0)
+            r.bodyGroup.Transform.Scale = Vec3(1, 1, 1)
+        end
     end
 
     -- Голова: head.rotateAngleY = yaw головы, rotateAngleX = pitch (порядок
@@ -165,20 +174,16 @@ function PM.pose(r, s)
     Mat.rotate(hm, s.headYaw or 0, 0, 1, 0)
     Mat.rotate(hm, -(s.pitch or 0), 1, 0, 0)
     Mat.applyTo(r.head, hm)
-    r.body.Transform.Position = Vec3(L(0, 11, 2))
 
     -- Ноги (ModelQuadruped.setRotationAngles): cos(swing·0.6662 [+π])·1.4·amount;
     -- 1 и 4 — в одной фазе, 2 и 3 — в противоположной (диагональные пары).
     local sw, am = s.swing or 0, s.amount or 0
-    local a1 = math.cos(sw * 0.6662) * 1.4 * am
-    local a2 = math.cos(sw * 0.6662 + math.pi) * 1.4 * am
-    local angles = {a1, a2, a2, a1}
-    for i = 1, 4 do
-        local lm = Mat.identity()
-        local p = PM.LEG_PIVOTS[i]
-        Mat.translate(lm, L(p[1], p[2], p[3]))
-        Mat.rotate(lm, -math.deg(angles[i]), 1, 0, 0)
-        Mat.applyTo(r.legs[i], lm)
+    local a = -math.deg(math.cos(sw * 0.6662) * 1.4 * am)
+    if math.abs(a - (r.legAngle or math.huge)) >= .05 then
+        local front, back = Vec3(a, 0, 0), Vec3(-a, 0, 0)
+        r.legs[1].Transform.Rotation, r.legs[4].Transform.Rotation = front, front
+        r.legs[2].Transform.Rotation, r.legs[3].Transform.Rotation = back, back
+        r.legAngle = a
     end
 
     local want = s.hurt and PM.MAT_HURT or PM.MAT
@@ -186,7 +191,8 @@ function PM.pose(r, s)
         r.mat = want
         for _, o in ipairs(r.parts) do SetMaterial(o, want) end
     end
-    if s.light then
+    if s.light and (r.sky ~= s.light[1] or r.block ~= s.light[2] or r.lightMaterial ~= want) then
+        r.sky, r.block, r.lightMaterial = s.light[1], s.light[2], want
         local Light = require "lightmap"
         for _, o in ipairs(r.parts) do Light.applyLevels(o, s.light[1], s.light[2]) end
     end

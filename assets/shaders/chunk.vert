@@ -24,6 +24,8 @@ out vec3 vNormal;
 out vec3 vWorld;
 out vec3 vTint;
 out float vAlpha;
+flat out vec3 vBiomeTint;
+flat out int vBiomeMode;
 
 void main() {
     mat4 model = mat4(iM0, iM1, iM2, iM3);
@@ -32,6 +34,19 @@ void main() {
         world.y += (sin(world.x * 1.7 + uTime * 1.6) + cos(world.z * 1.3 + uTime * 1.2)) * 0.025 * uWave - 0.03;
     vUV = aUV;
     vLight = aUV2;
+    vBiomeMode = 0;
+    vBiomeTint = vec3(1.0);
+    // Preserve the old UV2 layout for icons, damage, items and iron-bar
+    // cutout flags. Voxel biome tint is an opt-in packed per-face attribute.
+    if (aUV2.x >= 32.0 && aUV2.y >= 32.0) {
+        bool side = aUV2.x >= 65568.0;
+        vec2 values = aUV2 - vec2(side ? 65568.0 : 32.0, 32.0);
+        ivec2 hi = ivec2(floor(values / 16.0));
+        int rgb = (hi.x << 12) | hi.y;
+        vBiomeTint = vec3((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255) / 255.0;
+        vBiomeMode = side ? 2 : 1;
+        vLight = values - vec2(hi) * 16.0;
+    }
     vNormal = aNormal;
     vWorld = world.xyz;
     vTint = iColor;

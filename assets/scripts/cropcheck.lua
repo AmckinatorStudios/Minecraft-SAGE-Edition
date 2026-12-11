@@ -90,7 +90,7 @@ function CC.selfCheck(P)
     Weather.rain, Weather.prevRain = 1, 1
     local _, biome = require("gen").column(bx + 12, bz + 14)
     Cr.farmlandTick(bx + 12, by, bz + 14)
-    local rained = W.meta(bx + 12, by, bz + 14) == ((biome == "desert" or biome == "snow") and 0 or 7)
+    local rained = W.meta(bx + 12, by, bz + 14) == (Weather.precipKind(biome) == "rain" and 7 or 0)
     -- Под крышей дождь не мочит.
     set(bx + 12, by + 3, bz + 16, stone)
     set(bx + 12, by, bz + 16, F, 0)

@@ -1,13 +1,20 @@
+local function createState()
 -- ---------------------------------------------------------------------------
 -- hud.lua — то, что поверх мира: прицел, здоровье, экран загрузки, отладка (F3).
 -- ---------------------------------------------------------------------------
 local U = require "ui"
 local W = require "world"
+local XP = require "experience"
+local L = require "hudlayout"
 
 local Hud = {}
 
+local debugTimer = 0
 local root, cross1, cross2, loadPanel, debugLabel, flash
 local hearts, foods, xpFill, xpLabel = {}, {}, nil, nil
+local xpOutline = {}
+local lastXpWidth, lastXpLevel
+local airIcons, airFull, airBurst = {}, -1, -1
 local ICONS = "assets/ui/icons.png"
 Hud.health = 20
 Hud.food = 20
@@ -18,39 +25,52 @@ Hud.HUNGER = true
 Hud.saturation = 5
 Hud.exhaustion = 0
 local foodTimer = 0
-Hud.xp, Hud.level = 0, 0
+local XP_ICONS = "assets/ui/xp-icons.png"
 
 -- Сердца и еда — значки набора текстур (icons.png): пустая ячейка снизу и
 -- полный/половинный значок поверх.
 function Hud.buildIcons()
-    local S = U.HUD
-    local half = 91 * S
+    lastXpWidth, lastXpLevel = nil, nil
+    airFull, airBurst = -1, -1
+    local panel=L.group(root,"Bottom status")
+    local size=L.ICON
     for i = 1, 10 do
-        local hx = -half + (i - 1) * 8 * S + 4.5 * S
-        local fx = half - (i - 1) * 8 * S - 4.5 * S
-        local y = 22 * S + 6 * S
-        local back = U.sprite(root, "Heart Back " .. i, "bottom", hx, y, 9 * S, 9 * S, ICONS, "heart_empty")
+        local hx,fx,y=L.heartX(i),L.foodX(i),L.STATUS_TOP
+        local bubble=L.sprite(panel,"Oxygen "..i,fx,L.AIR_TOP,size,size,
+            "assets/ui/oxygen-icons.png",{16,18,9,9})
+        bubble.order=40+i
+        bubble.visible=false
+        airIcons[i]=bubble
+        local back = L.sprite(panel, "Heart Back " .. i, hx, y, size, size, ICONS, "heart_empty")
         -- Белый слой — потерянное здоровье в моргании после удара (GuiIngame).
-        local lost = U.sprite(root, "Heart Lost " .. i, "bottom", hx, y, 9 * S, 9 * S, ICONS, "heart_full_flash")
+        local lost = L.sprite(panel, "Heart Lost " .. i, hx, y, size, size, ICONS, "heart_full_flash")
+        back.order, lost.order = 3 * i, 3 * i + 1
         lost.visible = false
-        local h = U.sprite(root, "Heart " .. i, "bottom", hx, y, 9 * S, 9 * S, ICONS, "heart_full")
-        hearts[i] = {el = h, shown = "", back = back, lost = lost, lostShown = "", backShown = "heart_empty"}
+        local h = L.sprite(panel, "Heart " .. i, hx, y, size, size, ICONS, "heart_full")
+        h.order = 3 * i + 2
+        hearts[i] = {el = h, back = back, lost = lost, lostShown = "", backShown = "heart_empty"}
         if Hud.HUNGER then
-            U.sprite(root, "Food Back " .. i, "bottom", fx, y, 9 * S, 9 * S, ICONS, "food_empty")
-            local f = U.sprite(root, "Food " .. i, "bottom", fx, y, 9 * S, 9 * S, ICONS, "food_full")
-            foods[i] = {el = f, shown = ""}
+            local backFood = L.sprite(panel, "Food Back " .. i, fx, y, size, size, ICONS, "food_empty")
+            backFood.order = 3 * i
+            local f = L.sprite(panel, "Food " .. i, fx, y, size, size, ICONS, "food_full")
+            f.order = 3 * i + 1
+            foods[i] = {el = f}
         end
     end
-    U.sprite(root, "XP Back", "bottom", 0, 22 * S + 1 * S, 182 * S, 5 * S, ICONS, "xp_back")
-    xpFill = U.sprite(root, "XP Fill", "bottom", 0, 22 * S + 1 * S, 182 * S, 5 * S, ICONS, "xp_fill")
-    local xl = U.label(root, "XP Level", "bottom", 0, 22 * S + 4 * S, 60, 18, "", 1, true)
-    xl.text_color = Vec4(0.5, 1, 0.13, 1)
-    xpLabel = xl
-    Hud.xpWidth = 182 * S
+    local xpBack = L.sprite(panel,"XP Back",L.BAR_X,L.XP_TOP,L.BAR_W,L.XP_H,XP_ICONS,{0,64,182,5})
+    xpBack.order = -2
+    xpFill = L.sprite(panel,"XP Fill",L.BAR_X,L.XP_TOP,L.BAR_W,L.XP_H,XP_ICONS,{0,69,182,5})
+    xpFill.order = -1
+    xpFill.visible = false
+    for i,d in ipairs({{-1,0},{1,0},{0,-1},{0,1}}) do
+        xpOutline[i] = L.text(panel,"XP Outline "..i,-30+d[1],L.LEVEL_TOP+d[2],60,9,Vec4(0,0,0,1),51,false,"assets/fonts/ascii.png")
+    end
+    xpLabel = L.text(panel,"XP Level",-30,L.LEVEL_TOP,60,9,Vec4(128/255,1,32/255,1),52,false,"assets/fonts/ascii.png")
 end
 
 -- Значок ряда i (1..10) при значении value (0..20): полный, половина, нет.
 local function setRow(row, value, prefix)
+    value = math.ceil(math.max(0, math.min(20, value)))
     for i = 1, 10 do
         local v = value - (i - 1) * 2
         local piece = v >= 2 and "_full" or (v == 1 and "_half" or "")
@@ -63,15 +83,6 @@ local function setRow(row, value, prefix)
                 it.el.sprite = prefix .. piece
             end
         end
-    end
-end
-
--- Опыт: за добычу руды. Уровень — каждые 10 + 2·уровень очков.
-function Hud.addXp(n)
-    Hud.xp = Hud.xp + n
-    while Hud.xp >= 10 + Hud.level * 2 do
-        Hud.xp = Hud.xp - (10 + Hud.level * 2)
-        Hud.level = Hud.level + 1
     end
 end
 
@@ -92,8 +103,7 @@ end
 
 -- FoodStats.onUpdate — раз в игровой тик: усталость больше 4 съедает
 -- насыщение, а когда его нет — сытость; сытость от 18 лечит сердце раз в
--- 80 тиков (ценой 3 усталости), на нуле — ранит раз в 80 тиков (Normal: до
--- последнего сердца).
+-- 80 тиков (ценой 3 усталости), на нуле — смертельный урон раз в 80 тиков.
 function Hud.foodTick()
     if Hud.exhaustion > 4 then
         Hud.exhaustion = Hud.exhaustion - 4
@@ -110,7 +120,7 @@ function Hud.foodTick()
     elseif Hud.food <= 0 then
         foodTimer = foodTimer + 1
         if foodTimer >= 80 then
-            if Hud.health > 1 then Hud.damage(1) end
+            Hud.damage(1, "starvation")
             foodTimer = 0
         end
     else
@@ -130,7 +140,7 @@ function Hud.loadFood(t)
     Hud.exhaustion = t.exhaustion or Hud.exhaustion
 end
 Hud.debug = false
-local fps, fpsTimer, frames = 0, 0, 0
+local fps, fpsTimer, frames = 0, nil, 0
 local flashTimer = 0
 
 -- Чат — chat.lua (GuiNewChat/GuiChat); здесь — только вход для сообщений.
@@ -149,7 +159,9 @@ function Hud.init()
     flash.stretch = "both"
 
 
-    debugLabel = U.label(root, "Debug", "top_left", 8, 8, 640, 400, "", 1.1)
+    debugLabel = U.label(root, "Debug", "top_left", 8, 8, 640, 400, "", 1)
+    debugLabel.valign = "top"
+    debugLabel.pad = 0
     debugLabel.visible = false
 
     local lp = U.screen("Loading", 50)
@@ -172,6 +184,7 @@ end
 
 function Hud.toggleDebug()
     Hud.debug = not Hud.debug
+    debugTimer = 0
     debugLabel.visible = Hud.debug
 end
 
@@ -208,7 +221,8 @@ function Hud.blinkHearts()
     end
 end
 
-function Hud.damage(n)
+function Hud.damage(n, cause)
+    if require("coop").guest() then return end
     Hud.health = math.max(0, Hud.health - n)
     -- Красной вспышки экрана у 1.7.10 нет — удар виден по камере и сердцам.
     if Hud.health == 0 then
@@ -218,7 +232,9 @@ function Hud.damage(n)
         local G = require "gen"
         local x, y, z = G.spawnPoint()
         P.spawnAt(x, y + 1, z)
-        Hud.health = 20
+        Hud.health, Hud.food, Hud.saturation, Hud.exhaustion = 20, 20, 5, 0
+        foodTimer = 0
+        if cause == "starvation" then Hud.chat("Ты умер от голода.") end
     end
 end
 
@@ -239,36 +255,68 @@ function Hud.profileText()
     return table.concat(out, "\n")
 end
 
+-- GuiIngame 1.7.10: full bubbles then the disappearing bubble, right-aligned.
+function Hud.airRow(air, submerged)
+    local full,burst = 0,0
+    if submerged then
+        air=math.max(0,math.min(300,air))
+        full=math.ceil((air-2)*10/300)
+        burst=math.ceil(air*10/300)-full
+    end
+    if full==airFull and burst==airBurst then return end
+    airFull,airBurst=full,burst
+    for i=1,10 do
+        local icon=airIcons[i]
+        icon.visible=i<=full+burst
+        if i<=full+burst then icon.sprite=i<=full and {16,18,9,9} or {25,18,9,9} end
+    end
+end
+
 function Hud.update(dt)
     frames = frames + 1
-    fpsTimer = fpsTimer + dt
-    if fpsTimer >= 0.5 then
-        fps = frames / fpsTimer
-        frames, fpsTimer = 0, 0
+    local stamp = Time.clock()
+    fpsTimer = fpsTimer or stamp
+    if stamp - fpsTimer >= 0.5 then
+        fps = frames / (stamp - fpsTimer)
+        frames, fpsTimer = 0, stamp
     end
     -- Сытость тратится на движение (бег и прыжки — больше), здоровье
     -- восстанавливается, только пока игрок сыт; голод отнимает здоровье.
     -- Сытость и лечение — по игровым тикам (FoodStats.onUpdate).
     Hud.foodAcc = (Hud.foodAcc or 0) + dt
     local n = 0
-    while Hud.foodAcc >= 0.05 and n < 5 do
+    while not require("coop").guest() and Hud.foodAcc >= 0.05 and n < 5 do
         Hud.foodAcc, n = Hud.foodAcc - 0.05, n + 1
         Hud.foodTick()
     end
+    local P=require "player"
+    Hud.airRow(P.air or 300,P.headInWater and not require("interact").creative)
     setRow(hearts, Hud.health, "heart")
     Hud.blinkHearts()
     if Hud.HUNGER then setRow(foods, Hud.food, "food") end
-    local need = 10 + Hud.level * 2
-    -- Заливка — кусок картинки той же ширины, что доля опыта.
-    local frac = Hud.xp / need
-    local w = math.max(1, math.floor(182 * frac))
-    xpFill.place((-182 + w) / 2 * U.HUD, 22 * U.HUD + 1 * U.HUD, w * U.HUD, 5 * U.HUD)
-    xpFill.sprite = {0, 138, w * 2, 10}
-    xpLabel.text = Hud.level > 0 and tostring(Hud.level) or ""
+    -- Заливка не растягивается: обрезаем тот же участок оригинального атласа.
+    local frac = math.max(0, math.min(1, XP.progress / XP.toNext(XP.level)))
+    local w = math.floor(L.BAR_W * frac)
+    if lastXpWidth ~= w then
+        xpFill.visible = w > 0
+        if w > 0 then
+            xpFill.place(L.rect(L.BAR_X,L.XP_TOP,w,L.XP_H))
+            xpFill.sprite = {0, 69, w, 5}
+        end
+        lastXpWidth = w
+    end
+    if lastXpLevel ~= XP.level then
+        local label = XP.level > 0 and tostring(XP.level) or ""
+        for _, outline in ipairs(xpOutline) do outline.text=label end
+        xpLabel.text = label
+        lastXpLevel = XP.level
+    end
     flashTimer = math.max(0, flashTimer - dt)
     flash.color = Vec4(0.8, 0, 0, flashTimer)
 
-    if Hud.debug then
+    debugTimer = debugTimer - dt
+    if Hud.debug and debugTimer <= 0 then
+        debugTimer = 0.2
         local P = require "player"
         local Sky = require "sky"
         local C = require "chunks"
@@ -289,3 +337,7 @@ function Hud.update(dt)
 end
 
 return Hud
+end
+local state=createState()
+state.new=createState
+return state

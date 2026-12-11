@@ -18,12 +18,21 @@
 -- ---------------------------------------------------------------------------
 local Mat = require "mat"
 local DATA = require "chestmesh"
+local Calendar = require "seasoncalendar"
 
 local CM = {}
 
 CM.MAT = "assets/materials/chest.sagemat"
 CM.MAT_DOUBLE = "assets/materials/chest_double.sagemat"
 CM.DATA = DATA
+CM.MAT_FESTIVE = "assets/materials/chest_festive.sagemat"
+CM.MAT_DOUBLE_FESTIVE = "assets/materials/chest_double_festive.sagemat"
+
+function CM.materialOf(kind, festive)
+    if festive == nil then festive = Calendar.festive() end
+    if kind == "single" then return festive and CM.MAT_FESTIVE or CM.MAT end
+    return festive and CM.MAT_DOUBLE_FESTIVE or CM.MAT_DOUBLE
+end
 
 local SIDE_ANGLE = {[2] = 0, [3] = 180, [4] = 90, [5] = -90}
 CM.SIDE_ANGLE = SIDE_ANGLE
@@ -65,8 +74,8 @@ end
 -- Новая модель kind ("single" | "left" | "right").
 function CM.create(kind)
     local ms = meshesOf(kind)
-    local mat = kind == "single" and CM.MAT or CM.MAT_DOUBLE
-    local r = {kind = kind}
+    local mat = CM.materialOf(kind)
+    local r = {kind = kind, material = mat}
     r.root = SpawnObject(kind == "single" and "Chest" or "Large Chest " .. kind)
     local function part(name, parent, m)
         local o = SpawnObject(name)
@@ -95,14 +104,20 @@ end
 -- Сменить вид (одиночный ↔ половина пары) без пересоздания объектов: другие
 -- меши и материал на тех же частях.
 function CM.retarget(r, kind)
-    if r.kind == kind then return end
-    local ms = meshesOf(kind)
-    local mat = kind == "single" and CM.MAT or CM.MAT_DOUBLE
-    ms.base.apply(r.base); ms.lid.apply(r.lid); ms.knob.apply(r.knob)
-    for _, o in ipairs(r.parts) do SetMaterial(o, mat) end
-    local pv = DATA[kind].pivot
-    r.lid.Transform.Position = Vec3(pv[1], pv[2], pv[3])
-    r.kind = kind
+    local mat = CM.materialOf(kind)
+    if r.kind ~= kind then
+        local ms = meshesOf(kind)
+        ms.base.apply(r.base); ms.lid.apply(r.lid); ms.knob.apply(r.knob)
+        local pv = DATA[kind].pivot
+        r.lid.Transform.Position = Vec3(pv[1], pv[2], pv[3])
+        r.kind = kind
+        -- mesh.apply can reset materials, even between two double halves.
+        r.material = nil
+    end
+    if r.material ~= mat then
+        for _, o in ipairs(r.parts) do SetMaterial(o, mat) end
+        r.material = mat
+    end
 end
 
 -- Угол крышки оригинала (радианы, ≤ 0): a — доля открытия между тиками.

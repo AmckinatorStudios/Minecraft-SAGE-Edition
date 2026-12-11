@@ -361,13 +361,14 @@ end
 -- --- Большой дуб (WorldGenBigTree) -----------------------------------------
 local PAIRS = {2, 0, 0, 1, 2, 1}   -- otherCoordPairs (оси с нуля)
 
-local function bigOak(outer, x, y, z)
+local function bigOak(outer, x, y, z, worldgen)
     local O = require "ores"
-    local rand = O.Random(0)
+    local rand = worldgen and require("genrandom").new(0) or O.Random(0)
     rand:setSeed(outer:nextLong())
     local log, leaves = id("log"), id("leaves")
     local base = {x, y, z}
     local heightLimit = 5 + rand:nextInt(12)
+    if worldgen and (y<1 or y+heightLimit+1>=W.HEIGHT) then return false end
     local height
     local leafDistanceLimit = 4
 
@@ -385,7 +386,16 @@ local function bigOak(outer, x, y, z)
             c[b1 + 1] = math.floor(a[b1 + 1] + i + 0.5)
             c[b2 + 1] = math.floor(a[b2 + 1] + i * d0 + 0.5)
             c[b3 + 1] = math.floor(a[b3 + 1] + i * d1 + 0.5)
-            if place then set(c[1], c[2], c[3], log)
+            if place then
+                if worldgen then
+                    local dx,dz=math.abs(c[1]-a[1]),math.abs(c[3]-a[3])
+                    local axis=(dx+dz==0 and 0) or (dx>=dz and 4 or 8)
+                    if c[2]>=0 and c[2]<W.HEIGHT and airOrLeaves(get(c[1],c[2],c[3])) then
+                        set(c[1],c[2],c[3],log,axis)
+                    end
+                else
+                    set(c[1], c[2], c[3], log)
+                end
             elseif not replaceable(get(c[1], c[2], c[3])) then break end
             i = i + b4
         end
@@ -411,6 +421,8 @@ local function bigOak(outer, x, y, z)
         else f2 = math.sqrt(f * f - f1 * f1) end
         return f2 * 0.5
     end
+
+    if worldgen then set(x,y-1,z,id("dirt")) end
 
     -- generateLeafNodeList
     height = math.floor(heightLimit * 0.618)
@@ -491,6 +503,22 @@ function T.grow(kind, rand, x, y, z, two, getF, setF)
     elseif kind == "dark_oak" then
         if two then return darkOak(rand, x, y, z) end
         return false
+    end
+    return false
+end
+
+-- Generator v4 already chose the species. Its RNG is passed directly to
+-- the corresponding tree shape, independent of saplings' growth rules.
+function T.generate(kind,rand,x,y,z,getF,setF)
+    get,set=getF,setF
+    if kind=="oak" then
+        return smallTree(rand,x,y,z,4+rand:nextInt(3),id("log"),id("leaves"))
+    elseif kind=="birch" then
+        return smallTree(rand,x,y,z,5+rand:nextInt(3),id("birch_log"),id("birch_leaves"))
+    elseif kind=="bigOak" then
+        return bigOak(rand,x,y,z,true)
+    elseif kind=="spruce" then
+        return spruce(rand,x,y,z)
     end
     return false
 end

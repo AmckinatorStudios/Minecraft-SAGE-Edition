@@ -23,6 +23,7 @@ vec3 toSrgb(vec3 c) {
 void main() {
     vec4 tex = texture(uAtlas, vUV);
     if (tex.a <= 0.1) discard;
+    if (vLight.x >= 16.0 && texture(uAtlas, vec2(vLight.x - 16.0, vLight.y)).a <= 0.1) discard;
     vec3 s = toSrgb(tex.rgb);
     FragColor = vec4(0.5 * pow(2.0 * s, vec3(2.2)), 1.0);
 }

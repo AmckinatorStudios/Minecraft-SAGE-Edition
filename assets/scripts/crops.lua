@@ -31,10 +31,23 @@ local B = require "blocks"
 
 local Cr = {}
 
-local cells = {}
+-- Only resident chunks enter the random-tick index. Their persistent
+-- mutations already live in the world edit log.
+local buckets = {}
+local tickKeys = {}
+local function address(x,y,z)
+    return W.ckey(x//16,z//16),(x&15)+16*(z&15)+256*y
+end
+local function forget(x,y,z)
+    local ck,i=address(x,y,z)
+    local bucket=buckets[ck]
+    if bucket then
+        bucket[i]=nil
+        if not next(bucket) then buckets[ck]=nil end
+    end
+end
 Cr.stats = {grown = 0, dried = 0, wetted = 0, reverted = 0}
 
-local function key(x, y, z) return x .. "," .. y .. "," .. z end
 local function unkey(k)
     local x, y, z = k:match("^(-?%d+),(-?%d+),(-?%d+)$")
     return tonumber(x), tonumber(y), tonumber(z)
@@ -83,7 +96,7 @@ function Cr.rainAt(x, y, z)
     if require("weather").rainStrength(1) <= 0.2 then return false end
     if not openSky(x, y, z) then return false end
     local _, biome = require("gen").column(x, z)
-    return biome ~= "desert" and biome ~= "snow"
+    return require("weather").precipKind(biome) == "rain"
 end
 
 -- func_149874_m: вода в x ± 4, z ± 4 на высоте клетки или на 1 выше.
@@ -100,7 +113,32 @@ end
 
 -- --- Учёт клеток -------------------------------------------------------------
 
-local function track(x, y, z) cells[key(x, y, z)] = true end
+local columns=require "columnplants"
+local Ore=require "redstoneore"
+local function track(x,y,z,kind)
+    local ck,i=address(x,y,z)
+    local bucket=buckets[ck]
+    if not bucket then bucket={}; buckets[ck]=bucket end
+    bucket[i]=kind or true
+end
+function Cr.trackRestored(x,y,z,id)
+    if id==Ore.ON then track(x,y,z,Ore.ON)
+    elseif id==Cr.FARMLAND or id==Cr.WHEAT or columns.is(id) then track(x,y,z)
+    else forget(x,y,z) end
+end
+function Cr.unload(c) buckets[W.ckey(c.cx,c.cz)]=nil end
+function Cr.residentCount()
+    local count=0
+    for _, bucket in pairs(buckets) do for _ in pairs(bucket) do count=count+1 end end
+    return count
+end
+
+function Cr.trackColumns(c,natural)
+    for _,i in ipairs(natural or {}) do
+        local x,z,y=c.cx*16+i%16,c.cz*16+(i//16)%16,i//256
+        if columns.is(W.get(x,y,z)) then track(x,y,z) end
+    end
+end
 
 -- Пшеница ломается с выпадением (checkAndDropBlock → dropBlockAsItem).
 function Cr.dropsOf(stage)
@@ -124,7 +162,7 @@ Cr.breakCrop = breakCrop
 -- onNeighborBlockChange грядки (твёрдое сверху — земля) и пшеницы (нет
 -- грядки снизу — ломается).
 function Cr.onSet(x, y, z, id)
-    if id == Cr.FARMLAND or id == Cr.WHEAT then track(x, y, z) end
+    Cr.trackRestored(x,y,z,id)
     if W.get(x, y - 1, z) == Cr.FARMLAND and id ~= 0 and B.solid[id] then
         act().setBlock(x, y - 1, z, DIRT)
     end
@@ -202,29 +240,52 @@ function Cr.randomTick(x, y, z)
     local id = W.get(x, y, z)
     if id == Cr.FARMLAND then Cr.farmlandTick(x, y, z)
     elseif id == Cr.WHEAT then Cr.cropTick(x, y, z)
-    else cells[key(x, y, z)] = nil end
+    elseif columns.is(id) then columns.randomTick(id,x,y,z)
+    elseif id == Ore.ON then Ore.randomTick(x,y,z)
+    else forget(x,y,z) end
 end
 
 local CHANCE = 3 / 4096
 local acc = 0
-local function tick()
-    local list = {}
-    for k in pairs(cells) do list[#list + 1] = k end
-    for _, k in ipairs(list) do
-        if math.random() < CHANCE then
-            local x, y, z = unkey(k)
-            local c = W.chunk(x // 16, z // 16)
-            if c and c.lit then Cr.randomTick(x, y, z) end
+local function tick(P)
+    local px,py,pz
+    if P then px,py,pz=math.floor(P.pos.x),math.floor(P.pos.y),math.floor(P.pos.z) end
+    -- Snapshot chunk keys: ticks may add or remove a bucket or grow
+    -- another block in the same one. A new block ticks on the next step.
+    local n=0
+    for ck in pairs(buckets) do n=n+1; tickKeys[n]=ck end
+    for j=1,n do
+        local ck=tickKeys[j]
+        local c,bucket=W.chunks[ck],buckets[ck]
+        if c and c.lit and bucket then
+            local list
+            for i,kind in pairs(bucket) do
+                local roll=math.random()<CHANCE
+                if roll or kind==Ore.ON and P then
+                    list=list or {}; list[#list+1]=i*2+(roll and 1 or 0)
+                end
+            end
+            local x0,z0=c.cx*16,c.cz*16
+            for j=1,list and #list or 0 do
+                local v=list[j]
+                local i=v//2
+                local x,y,z=x0+i%16,i//256,z0+(i//16)%16
+                if v%2==1 then Cr.randomTick(x,y,z) end
+                if P and bucket[i]==Ore.ON and W.get(x,y,z)==Ore.ON
+                    and math.random()<Ore.displayChance(x,y,z,px,py,pz) then
+                    Ore.display(x,y,z)
+                end
+            end
         end
     end
 end
 
-function Cr.update(dt)
+function Cr.update(dt, P)
     acc = acc + dt
     local n = 0
     while acc >= 0.05 and n < 10 do
         acc, n = acc - 0.05, n + 1
-        tick()
+        tick(P)
     end
 end
 
@@ -251,16 +312,16 @@ end
 
 -- ПКМ предметом held по цели t: мотыга или семена. true — сработало
 -- (предмет потрачен или изношен, рука махнула).
-function Cr.use(t, held)
+function Cr.use(t, held, hand)
     local d = held and B.byId[held.id]
     if not d or not t then return false end
     local Inv = require "inventory"
     if d.tool == "hoe" then
-        if Cr.till(t) then Inv.wearTool(); return true end
+        if Cr.till(t) then Inv.wearTool(hand); return true end
         return false
     end
     if d.plants then
-        if Cr.plant(t) then Inv.useOne(); return true end
+        if Cr.plant(t) then Inv.useOne(hand); return true end
     end
     return false
 end
@@ -288,16 +349,28 @@ end
 
 function Cr.save()
     local out = {}
-    for k in pairs(cells) do out[#out + 1] = k end
+    for ck,bucket in pairs(buckets) do
+        local cx,cz=W.chunkCoords(ck)
+    local x0,z0=cx*16,cz*16
+        for i in pairs(bucket) do
+            out[#out+1]=string.format("%d,%d,%d",x0+i%16,i//256,z0+(i//16)%16)
+        end
+    end
     return out
 end
 
 function Cr.load(list)
-    cells = {}
+    buckets = {}
     if type(list) ~= "table" then return end
-    for _, k in pairs(list) do cells[k] = true end
+    for _,k in pairs(list) do
+        local x,y,z=unkey(k)
+        if x and y and z then track(x,y,z) end
+    end
 end
 
-function Cr.tracked(x, y, z) return cells[key(x, y, z)] == true end
+function Cr.tracked(x,y,z)
+    local ck,i=address(x,y,z)
+    return buckets[ck]~=nil and buckets[ck][i]~=nil
+end
 
 return Cr

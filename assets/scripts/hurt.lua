@@ -1,3 +1,4 @@
+local function createState()
 -- ---------------------------------------------------------------------------
 -- hurt.lua — урон игроку по правилам Minecraft 1.7.10 (пока источник один —
 -- падение, DamageSource.fall).
@@ -121,3 +122,7 @@ function H.reset()
 end
 
 return H
+end
+local state=createState()
+state.new=createState
+return state

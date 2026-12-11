@@ -57,12 +57,14 @@ local function finish(c, gamma)
 end
 
 -- Цвет ячейки (уровни неба и блоков — целые 0..15).
-function L.compute(sky, blk, sun, flash, gamma)
+function L.compute(sky, blk, sun, flash, gamma, chill)
     local f1 = sun * 0.95 + 0.05
     local s = flash and TABLE[sky] or TABLE[sky] * f1
     local b = TABLE[blk] * (flicker * 0.1 + 1.5)
-    local r = s * (sun * 0.65 + 0.35) + b
-    local g = s * (sun * 0.65 + 0.35) + b * ((b * 0.6 + 0.4) * 0.6 + 0.4)
+    local cool = not flash and (chill or 0) or 0
+    local daylight = s * (sun * 0.65 + 0.35)
+    local r = daylight * (1 - cool) + b
+    local g = daylight * (1 - cool * 0.42) + b * ((b * 0.6 + 0.4) * 0.6 + 0.4)
     local bl = s + b * (b * b * 0.6 + 0.4)
     return finish(r, gamma), finish(g, gamma), finish(bl, gamma)
 end
@@ -78,23 +80,27 @@ end
 -- Пересчёт — только когда входы поменялись (мерцание факелов меняется раз в
 -- тик, солнце — плавно): 256 точек и выгрузка текстуры каждый кадр стоили
 -- миллисекунды кадра впустую.
-local lastSun, lastFlash, lastGamma, lastFlicker
-function L.update(sun, flash)
+local lastSun, lastFlash, lastGamma, lastFlicker, lastChill
+local packed={}
+local function u8(c) return math.floor(c*255+.5) end
+function L.update(sun, flash, chill)
     if not tex then L.init() end
     local gamma = L.gamma
     if lastSun and math.abs(sun - lastSun) < 1e-4 and flash == lastFlash and gamma == lastGamma
-        and flicker == lastFlicker then
+        and flicker == lastFlicker and chill == lastChill then
         return
     end
-    lastSun, lastFlash, lastGamma, lastFlicker = sun, flash, gamma, flicker
+    lastSun, lastFlash, lastGamma, lastFlicker, lastChill = sun, flash, gamma, flicker, chill
     for sky = 0, 15 do
         for blk = 0, 15 do
-            local r, g, b = L.compute(sky, blk, sun, flash, gamma)
-            local c = colors[sky * 16 + blk + 1]
+            local r, g, b = L.compute(sky, blk, sun, flash, gamma, chill)
+            local i=sky*16+blk+1
+            local c=colors[i]
             c[1], c[2], c[3] = r, g, b
-            tex.set(blk, sky, Vec4(r, g, b, 1))
+            packed[i]=(u8(r)<<24)|(u8(g)<<16)|(u8(b)<<8)|255
         end
     end
+    tex.write(0,0,16,16,packed)
     tex.apply()
 end
 
@@ -108,7 +114,10 @@ end
 function L.levels(x, y, z)
     local W = require "world"
     local bx, by, bz = math.floor(x), math.floor(y), math.floor(z)
-    return W.sky(bx, by, bz) or 15, W.blockLight(bx, by, bz) or 0
+    local raw = W.raw(bx, by, bz)
+    if not raw then return 15, 0 end
+    local _, sky, block = W.unpack(raw)
+    return sky, block
 end
 
 -- Поставить объекту свет его клетки. Материал на шейдере участка

@@ -12,12 +12,89 @@
 -- Углы — как у оригинала: yaw 0 смотрит на +Z (наш поворот = 180 − yaw).
 -- ---------------------------------------------------------------------------
 local W = require "world"
+local Fi = require "fluidinteraction"
 local B = require "blocks"
 local Bo = require "bounds"
 local PM = require "pigmodel"
 
 local Pig = {}
-Pig.list = {}
+Pig.list = {}  -- full save list, never walked by the frame loop
+local byChunk, awake = {}, {}
+
+local function chunkKey(p)
+    return W.ckey(math.floor(p.x)//16,math.floor(p.z)//16)
+end
+
+local function releasePresentation(p)
+    if p.model then PM.destroy(p.model); p.model=nil end
+    if p.shadow then require("shadows").destroy(p.shadow); p.shadow=nil end
+    p.shadowSlot,p.shadowRefreshed=nil,nil
+    if p.hitbox then
+        Pig.byHitbox[p.hitbox.Id]=nil
+        DestroyObject(p.hitbox)
+        p.hitbox=nil
+    end
+end
+
+local function setAwake(p,on)
+    p.frozen=not on
+    local i=p.awakeIndex
+    if on and not i then
+        i=#awake+1
+        awake[i],p.awakeIndex=p,i
+    elseif not on and i then
+        local last=awake[#awake]
+        awake[#awake]=nil
+        if last~=p then awake[i],last.awakeIndex=last,i end
+        p.awakeIndex=nil
+        releasePresentation(p)
+    end
+end
+
+local function removeMembership(p)
+    local bucket=byChunk[p.chunkKey]
+    if bucket then
+        bucket[p]=nil
+        if not next(bucket) then byChunk[p.chunkKey]=nil end
+    end
+end
+
+local function indexPig(p)
+    local k=chunkKey(p)
+    if p.chunkKey~=k then
+        removeMembership(p)
+        local bucket=byChunk[k]
+        if not bucket then bucket={};byChunk[k]=bucket end
+        bucket[p],p.chunkKey=true,k
+    end
+    local c=W.chunks[k]
+    setAwake(p,require("resident").present(c) or false)
+end
+
+function Pig.chunkResidency(cx,cz)
+    local k=W.ckey(cx,cz)
+    local bucket=byChunk[k]
+    if not bucket then return end
+    local c=W.chunks[k]
+    local on=c and c.built and not c.hidden or false
+    for p in pairs(bucket) do setAwake(p,on) end
+end
+
+function Pig.near(p,r)
+    local out={}
+    local fx,fz=p.x,p.z
+    for x=math.floor(fx-r)//16,math.floor(fx+r)//16 do
+        for z=math.floor(fz-r)//16,math.floor(fz+r)//16 do
+            local bucket=byChunk[W.ckey(x,z)]
+            if bucket then
+                for other in pairs(bucket) do out[#out+1]=other end
+            end
+        end
+    end
+    return out
+end
+
+function Pig.activeCount() return #awake end
 
 local TICK = 1 / 20
 local acc = 0
@@ -52,10 +129,10 @@ function Pig.spawn(x, y, z, yaw, age)
     }
     p.yaw = wrap(p.yaw)
     p.headYaw, p.body = p.yaw, p.yaw
-    p.model = PM.create()
-    p.shadow = require("shadows").new("Pig Shadow")
     require("pigai").init(p)
-    Pig.list[#Pig.list + 1] = p
+    p.saveIndex=#Pig.list+1
+    Pig.list[p.saveIndex]=p
+    indexPig(p)
     return p
 end
 
@@ -72,11 +149,14 @@ function Pig.loaded(p)
 end
 
 local function remove(i)
-    local p = Pig.list[i]
-    if p.model then PM.destroy(p.model) end
-    if p.shadow then require("shadows").destroy(p.shadow) end
-    if p.hitbox then Pig.byHitbox[p.hitbox.Id] = nil; DestroyObject(p.hitbox); p.hitbox = nil end
-    table.remove(Pig.list, i)
+    local p=Pig.list[i]
+    setAwake(p,false)
+    removeMembership(p)
+    releasePresentation(p)
+    local last=Pig.list[#Pig.list]
+    Pig.list[#Pig.list]=nil
+    if last~=p then Pig.list[i],last.saveIndex=last,i end
+    p.saveIndex=nil
 end
 Pig.remove = remove
 
@@ -192,8 +272,9 @@ local function physics(p)
         p.mx, p.my, p.mz = p.mx * 0.8, p.my * 0.8, p.mz * 0.8
         p.my = p.my - 0.02
         -- Упёрся в берег — выпрыгнуть (isOffsetPositionInLiquid).
-        if p.collidedH and not blocked(boxAt(p, p.x + p.mx, p.y + 0.6 - p.y + y0 + p.my, p.z + p.mz)) then
-            p.my = 0.3
+        if p.collidedH then
+            local x0,y1,z0,x1,y2,z1=boxAt(p,p.x+p.mx,y0+.6+p.my,p.z+p.mz)
+            if not blocked(x0,y1,z0,x1,y2,z1) and not Fi.sample(x0,y1,z0,x1,y2,z1,false) then p.my=.3 end
         end
     else
         local f4 = p.onGround and 0.6 * 0.91 or 0.91
@@ -267,19 +348,11 @@ function Pig.die(p, src)
         local n = rnd(3)
         local id = p.burning and B.byName.porkchop_cooked.id or B.byName.porkchop_raw.id
         require("drops").spawn(id, n, p.x, p.y + 0.5, p.z)
-        if src and src.player then require("hud").addXp(1 + rnd(0, 2)) end
+        if src and src.player then require("experience").spawn(p.x,p.y+.25,p.z,1+rnd(0,2)) end
     end
 end
 
 -- --- Каждый тик ---------------------------------------------------------------
-
-local function inWaterAt(p)
-    local w, h = Pig.size(p)
-    for _, oy in ipairs({0.1, h * 0.5}) do
-        if B.drawKind[W.get(math.floor(p.x), math.floor(p.y + oy), math.floor(p.z))] == 4 then return true end
-    end
-    return false
-end
 
 local function tick(p, P)
     p.ticks = p.ticks + 1
@@ -304,17 +377,17 @@ local function tick(p, P)
     -- Месть забывается через 100 тиков (getAITarget).
     if p.revenge and p.ticks - p.revengeTimer > 100 then p.revenge = nil end
 
-    p.inWater = inWaterAt(p)
-    if p.inWater then p.fall = 0 end
-    -- Воздух под водой (300 тиков), потом урон 2 за каждые 20.
-    local _, h = Pig.size(p)
-    if B.drawKind[W.get(math.floor(p.x), math.floor(p.y + Pig.eyeHeight(p)), math.floor(p.z))] == 4 then
-        p.air = p.air - 1
-        if p.air <= -20 then p.air = 0; Pig.damage(p, 2, nil, "drown") end
-    else
-        p.air = 300
+    local x0,y0,z0,x1,y1,z1=boxAt(p,p.x,p.y,p.z)
+    local _,fx,fy,fz
+    p.inWater,_,fx,fy,fz=Fi.sample(x0,y0+.001,z0,x1,y1-.001,z1,true)
+    if p.inWater then
+        p.fall=0
+        local push=Fi.IMPULSE
+        p.mx,p.my,p.mz=p.mx+fx*push,p.my+fy*push,p.mz+fz*push
     end
-    local _ = h
+    local drowned
+    p.air,drowned=Fi.airTick(p.air,Fi.point(p.x,p.y+Pig.eyeHeight(p),p.z),false)
+    if drowned then Pig.damage(p,2,nil,"drown") end
 
     -- Возраст (EntityAgeable): поросёнок растёт к 0, после размножения — 6000 вниз.
     if p.age < 0 then p.age = p.age + 1 elseif p.age > 0 then p.age = p.age - 1 end
@@ -360,24 +433,17 @@ end
 
 -- Столкновения существ (applyEntityCollision): расталкиваются на 0.05.
 local function pushApart(P)
-    -- Только живые свиньи загруженных участков: замёрзшие не двигаются, а
-    -- попарный обход всего списка (все встреченные за игру свиньи) рос
-    -- квадратом с каждым пройденным километром.
-    local list = {}
-    for _, p in ipairs(Pig.list) do
-        if not p.dead and not p.frozen then list[#list + 1] = p end
-    end
-    for i = 1, #list do
-        local a = list[i]
-        do
-            for j = i + 1, #list do
-                local b = list[j]
-                do
-                    local dx, dz = b.x - a.x, b.z - a.z
-                    local wa, ha = Pig.size(a)
-                    local wb = Pig.size(b)
-                    local r = (wa + wb) / 2
-                    if math.abs(dx) < r and math.abs(dz) < r and math.abs(b.y - a.y) < ha then
+    -- Test pairs only in the same or neighboring chunk. A saved herd
+    -- thousands of blocks away adds zero cost to the current simulation.
+    for i,a in ipairs(awake) do
+        if not a.dead then
+            local wa,ha=Pig.size(a)
+            for _,b in ipairs(Pig.near(a,1)) do
+                if not b.dead and b.awakeIndex and b.awakeIndex>i then
+                    local dx,dz=b.x-a.x,b.z-a.z
+                    local wb=Pig.size(b)
+                    local r=(wa+wb)/2
+                    if math.abs(dx)<r and math.abs(dz)<r and math.abs(b.y-a.y)<ha then
                         local d = math.max(math.abs(dx), math.abs(dz))
                         if d >= 0.01 then
                             d = math.sqrt(d)
@@ -445,7 +511,7 @@ end
 
 local function lerpAngle(a, b, t) return a + wrap(b - a) * t end
 
-local function render(p, t, cam)
+local function render(p, t, cx, cy, cz, time, slot)
     local x = p.px + (p.x - p.px) * t
     local y = p.py + (p.y - p.py) * t
     local z = p.pz + (p.z - p.pz) * t
@@ -470,11 +536,25 @@ local function render(p, t, cam)
     -- Меш тени пересобирается, только если свинья или камера сдвинулись
     -- заметно: каждый кадр новый меш на каждую свинью стоил выгрузки в
     -- видеокарту на ровном месте.
-    local key = math.floor(x * 64) .. ":" .. math.floor(y * 64) .. ":" .. math.floor(z * 64) .. ":"
-        .. math.floor(cam[1] * 4) .. ":" .. math.floor(cam[2] * 4) .. ":" .. math.floor(cam[3] * 4) .. ":" .. tostring(p.age < 0)
-    if key ~= p.shadowKey then
-        p.shadowKey = key
-        Sh.place(p.shadow, x, y, z, p.age < 0 and 0.35 or 0.7, 1.0, cam[1], cam[2], cam[3])
+    local dist2 = (x - cx)^2 + (y - cy)^2 + (z - cz)^2
+    if dist2 >= 256 or not Sh.fancy then
+        Sh.hide(p.shadow)
+        p.shadowSlot, p.shadowRefreshed = nil, nil
+        return
+    end
+    -- Stagger mesh uploads: camera movement used to rebuild all pig shadows
+    -- on the same frame. Only the shadow decal ticks slower, not the model.
+    local phase = math.floor(time * (dist2 < 64 and 30 or 15) + (slot * .618034) % 1)
+    if phase ~= p.shadowSlot then
+        p.shadowSlot = phase
+        local sx,sy,sz,sd = math.floor(x*64),math.floor(y*64),math.floor(z*64),math.floor(dist2*.5)
+        local child = p.age < 0
+        if sx ~= p.shadowX or sy ~= p.shadowY or sz ~= p.shadowZ or sd ~= p.shadowDistance
+            or child ~= p.shadowChild or not p.shadowRefreshed or time-p.shadowRefreshed > .35 then
+            p.shadowX,p.shadowY,p.shadowZ,p.shadowDistance,p.shadowChild = sx,sy,sz,sd,child
+            p.shadowRefreshed = time
+            Sh.place(p.shadow, x, y, z, child and 0.35 or 0.7, 1.0, cx, cy, cz)
+        end
     end
 end
 
@@ -495,48 +575,44 @@ local function placeHitbox(p)
         _G.physics.add_body(p.hitbox, {type = "kinematic", shape = "box", size = Vec3(w + 0.2, h + 0.2, w + 0.2),
                                     center = Vec3(0, h / 2, 0), layer = require("colliders").MOB})
         Pig.byHitbox[p.hitbox.Id] = p
+        p.hitboxX = nil
     end
-    p.hitbox.Transform.Position = Vec3(p.x, p.y, p.z)
+    if p.hitboxX ~= p.x or p.hitboxY ~= p.y or p.hitboxZ ~= p.z then
+        p.hitbox.Transform.Position = Vec3(p.x, p.y, p.z)
+        p.hitboxX, p.hitboxY, p.hitboxZ = p.x, p.y, p.z
+    end
 end
 
+local renderTime = 0
 function Pig.update(dt, P)
+    renderTime = renderTime + dt
     acc = acc + dt
     local n = 0
-    while acc >= TICK and n < 5 do
+    while not require("coop").guest() and acc >= TICK and n < 5 do
         acc, n = acc - TICK, n + 1
         local i = 1
-        while i <= #Pig.list do
-            local p = Pig.list[i]
-            -- Участок не загружен (не построен или выгружен) — существо стоит,
-            -- как сущности выгруженных участков у оригинала.
-            p.frozen = not Pig.loaded(p)
-            if p.frozen or tick(p, P) then i = i + 1 else remove(i) end
+        while i<=#awake do
+            local p=awake[i]
+            local target=require("coopgame").closestPlayer(p.x,p.y,p.z,P)
+            if require("coopgame").withPlayer(target,function() return tick(p,target) end) then
+                indexPig(p)
+                if p.awakeIndex then i=i+1 end
+            else
+                remove(p.saveIndex)
+            end
         end
         pushApart(P)
     end
-    if n == 5 then acc = 0 end
-    local t = acc / TICK
-    local cx, cy, cz = require("shadows").camera()
-    for _, p in ipairs(Pig.list) do
-        if p.frozen then
-            -- Свинья выгруженного участка — только данные: модель и тень
-            -- удаляются, а не прячутся. Спрятанные копились в сцене (по
-            -- модели на каждую встреченную свинью), и движок обходил тысячи
-            -- невидимых объектов каждый кадр.
-            if p.model then
-                PM.destroy(p.model); p.model = nil
-                require("shadows").destroy(p.shadow); p.shadow = nil
-                p.shadowKey = nil
-            end
-            if p.hitbox then Pig.byHitbox[p.hitbox.Id] = nil; DestroyObject(p.hitbox); p.hitbox = nil end
-        else
-            if not p.model then
-                p.model = PM.create()
-                p.shadow = require("shadows").new("Pig Shadow")
-            end
-            render(p, p.ticks == 0 and 1 or t, {cx, cy, cz})
-            placeHitbox(p)
+    if n==5 then acc=0 end
+    local t=require("coop").guest() and math.min(1,acc/.1) or acc/TICK
+    local cx,cy,cz=require("shadows").camera()
+    for slot,p in ipairs(awake) do
+        if not p.model then
+            p.model=PM.create()
+            p.shadow=require("shadows").new("Pig Shadow")
         end
+        render(p,p.ticks==0 and 1 or t,cx,cy,cz,renderTime,slot)
+        placeHitbox(p)
     end
 end
 
@@ -546,7 +622,9 @@ end
 -- ближайшая свинья и расстояние до неё.
 function Pig.raycast(ox, oy, oz, dx, dy, dz, maxDist)
     local hit = Raycast(Vec3(ox, oy, oz), Vec3(dx, dy, dz), maxDist, require("colliders").MOB)
-    if not hit or not hit.object then return nil end
+    -- A destroyed hitbox can remain in the physics broadphase until the next
+    -- physics step, including an outline ray in the same frame it was removed.
+    if not hit or not hit.object or not hit.object:Valid() then return nil end
     local p = Pig.byHitbox[hit.object.Id]
     if not p or p.dead then return nil end
     return p, hit.distance
@@ -661,6 +739,7 @@ end
 -- Группа — 4 свиньи у случайной точки участка со сдвигами rand(5) − rand(5).
 Pig.spawnedChunks = {}
 function Pig.chunkReady(cx, cz)
+    if require("coop").guest() then return end
     local key = cx .. "," .. cz
     if Pig.spawnedChunks[key] then return 0 end
     Pig.spawnedChunks[key] = true
@@ -706,4 +785,38 @@ function Pig.loadChunks(list)
 end
 
 Pig.tick = tick
+local netSerial=0
+local netFields={"x","y","z","yaw","headYaw","pitch","body","age","health","amount","swing","ticks","dead","deathTime","hurtTime","onGround"}
+function Pig.netState()
+    local out={}
+    for _,p in ipairs(Pig.list) do
+        if not p.networkId then netSerial=netSerial+1;p.networkId=netSerial end
+        if p.awakeIndex then
+            if #out>=128 then break end
+            local s={id=p.networkId};for _,k in ipairs(netFields) do s[k]=p[k] end
+            out[#out+1]=s
+        end
+    end
+    return out
+end
+function Pig.netSync(states,keep)
+    local byId,seen={},{}
+    for _,p in ipairs(Pig.list) do if p.networkId then byId[p.networkId]=p end end
+    for _,s in ipairs(states) do
+        local p=byId[s.id] or Pig.spawn(s.x,s.y,s.z,s.yaw,s.age)
+        p.networkId=s.id;p.px,p.py,p.pz,p.pyaw,p.phead,p.pbody=p.x,p.y,p.z,p.yaw,p.headYaw,p.body
+        p.pswing,p.pamount=p.swing,p.amount
+        for _,k in ipairs(netFields) do p[k]=s[k] end
+        seen[p]=true;indexPig(p)
+    end
+    for i=#Pig.list,1,-1 do if not keep and not seen[Pig.list[i]] then remove(i) end end
+    acc=0
+end
+function Pig.netRemove(id)
+    -- Preserve live objects without reapplying serialized fields.
+    local target
+    for _,e in ipairs(Pig.list) do if e.networkId==id then target=e;break end end
+    if not target then return end
+    for i=#Pig.list,1,-1 do if Pig.list[i]==target then remove(i);break end end
+end
 return Pig

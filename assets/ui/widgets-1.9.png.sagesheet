@@ -1,0 +1,13 @@
+{
+  "sprites": [
+    {
+      "name": "offhand_left",
+      "rect": [
+        24,
+        22,
+        29,
+        24
+      ]
+    }
+  ]
+}

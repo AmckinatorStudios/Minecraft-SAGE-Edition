@@ -29,6 +29,7 @@ function Ar.power(ticks)
 end
 
 function Ar.fire(P, power)
+    if #list>=128 then return false end
     local Hand = require "hand"
     local yr = math.rad(P.yaw)
     local ex, ey, ez = P.eye()
@@ -43,6 +44,7 @@ function Ar.fire(P, power)
     Hand.setItemMesh(obj, B.byName.arrow.id)
     list[#list + 1] = {x = x, y = y, z = z, vx = dx * speed, vy = dy * speed, vz = dz * speed,
                        obj = obj, stuck = false, age = 0}
+    return true
 end
 
 local function solid(x, y, z)
@@ -84,11 +86,15 @@ end
 
 function Ar.update(dt, P)
     acc = acc + math.min(dt, 0.25)
-    while acc >= 0.05 do
+    while not require("coop").guest() and acc >= 0.05 do
         acc = acc - 0.05
         tick(P)
     end
     for _, a in ipairs(list) do
+        if a.targetX then
+            local f=math.min(1,dt*12)
+            a.x,a.y,a.z=a.x+(a.targetX-a.x)*f,a.y+(a.targetY-a.y)*f,a.z+(a.targetZ-a.z)*f
+        end
         -- Наконечник иконки — правый верхний угол; в меше «как Minecraft» это
         -- направление (−1, 1, 0): поворачиваем его вдоль полёта.
         local vx, vy, vz = a.vx, a.vy, a.vz
@@ -110,4 +116,35 @@ function Ar.update(dt, P)
     end
 end
 
+local netSerial=0
+function Ar.netState()
+    local out={}
+    for _,a in ipairs(list) do
+        if not a.networkId then netSerial=netSerial+1;a.networkId=netSerial end
+        out[#out+1]={id=a.networkId,x=a.x,y=a.y,z=a.z,vx=a.vx,vy=a.vy,vz=a.vz,stuck=a.stuck,age=a.age}
+    end
+    return out
+end
+function Ar.netSync(states,keep)
+    local byId,seen={},{}
+    for _,a in ipairs(list) do if a.networkId then byId[a.networkId]=a end end
+    for _,d in ipairs(states) do
+        local a=byId[d.id]
+        if not a then
+            local obj=SpawnObject("LAN Arrow");require("hand").setItemMesh(obj,B.byName.arrow.id)
+            a={networkId=d.id,obj=obj,x=d.x,y=d.y,z=d.z};list[#list+1]=a
+        end
+        a.targetX,a.targetY,a.targetZ=d.x,d.y,d.z
+        a.vx,a.vy,a.vz,a.stuck,a.age=d.vx,d.vy,d.vz,d.stuck,d.age;seen[a]=true
+    end
+    for i=#list,1,-1 do if not keep and not seen[list[i]] then DestroyObject(list[i].obj);table.remove(list,i) end end
+    acc=0
+end
+function Ar.netRemove(id)
+    -- Preserve live objects without reapplying serialized fields.
+    local target
+    for _,e in ipairs(list) do if e.networkId==id then target=e;break end end
+    if not target then return end
+    DestroyObject(target.obj);for i=#list,1,-1 do if list[i]==target then table.remove(list,i);break end end
+end
 return Ar

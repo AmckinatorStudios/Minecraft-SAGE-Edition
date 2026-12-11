@@ -37,64 +37,49 @@ local messages = {}           -- исходные сообщения
 local sent = {}               -- отправленное игроком (для ↑/↓)
 local pending = {}
 local counter, acc = 0, 0     -- updateCounter (тики)
-local rows, bar, field, inputText = {}, nil, nil, nil
-local open, scroll, histIdx, cursorTicks, justOpened = false, 0, 0, 0, false
+local rows, bar, field = {}, nil, nil
+local open, scroll, histIdx, justOpened = false, 0, 0, false
 local root
 
 -- --- Ширина текста: символы шрифта-картинки ---------------------------------
 
-local widths
-local function loadWidths()
-    widths = {}
-    local ok, img = pcall(texture.load, U.FONT, "chat:font-widths")
-    for code = 0, 255 do widths[code] = 6 end
-    widths[32] = 4
-    if not ok or not img or img.width < 16 then return end
-    local cw = img.width // 16
-    -- Строки холста — снизу вверх.
-    for code = 33, 126 do
-        local cx, cy = (code % 16) * cw, (code // 16) * cw
-        local last = -1
-        for x = cw - 1, 0, -1 do
-            for y = 0, cw - 1 do
-                if img.get(cx + x, img.height - 1 - (cy + y)).w > 0 then last = x; break end
-            end
-            if last >= 0 then break end
-        end
-        widths[code] = last < 0 and 0 or math.floor(0.5 + (last + 1) * 8 / cw) + 1
+local widths = require "font_metrics"
+local function advance(cp) return widths[cp] or widths[63] or 6 end
+
+local function validText(s)
+    local _, invalid = utf8.len(s)
+    while invalid do
+        s = s:sub(1, invalid - 1) .. "?" .. s:sub(invalid + 1)
+        _, invalid = utf8.len(s)
     end
+    return s
 end
 
 function C.textWidth(s)
-    if not widths then loadWidths() end
     local w = 0
-    for i = 1, #s do w = w + (widths[s:byte(i)] or 6) end
+    for _, cp in utf8.codes(validText(s)) do w = w + advance(cp) end
     return w
 end
 
--- listFormattedStringToWidth: по последнему пробелу, иначе по символам.
 function C.wrap(s, maxw)
-    if not widths then loadWidths() end
+    s = validText(s)
     local out = {}
     while #s > 0 do
-        local w, cut, lastSpace = 0, #s, nil
-        for i = 1, #s do
-            local c = s:byte(i)
-            if c == 32 then lastSpace = i end
-            w = w + (widths[c] or 6)
-            if w > maxw then cut = i - 1; break end
+        local w, nextStart, lastSpace = 0, #s + 1, nil
+        for pos, cp in utf8.codes(s) do
+            if cp == 32 then lastSpace = pos end
+            w = w + advance(cp)
+            if w > maxw then
+                nextStart = pos > 1 and pos or (utf8.offset(s, 2) or #s + 1)
+                break
+            end
         end
-        if cut >= #s then out[#out + 1] = s; break end
-        if lastSpace and lastSpace <= cut + 1 and lastSpace > 1 then cut = lastSpace - 1 end
-        if cut < 1 then cut = 1 end
-        out[#out + 1] = s:sub(1, cut)
-        s = s:sub(cut + 1)
-        if s:sub(1, 1) == " " then s = s:sub(2) end
+        if nextStart <= #s and lastSpace and lastSpace > 1 then nextStart = lastSpace end
+        out[#out + 1] = s:sub(1, nextStart - 1):gsub(" +$", "")
+        s = s:sub(nextStart):gsub("^ +", "")
     end
     return out
 end
-
--- --- Размеры ------------------------------------------------------------------
 
 function C.widthPx() return math.floor(C.width * 280 + 40) end
 local function heightPx(h) return math.floor(h * 160 + 20) end
@@ -108,10 +93,10 @@ function C.add(text)
     pending[#pending + 1] = text
 end
 
-local function push(text)
+local function push(text, width)
     table.insert(messages, 1, text)
     if #messages > MAX_LINES then messages[#messages] = nil end
-    local parts = C.wrap(text, math.floor(C.widthPx() / C.scale))
+    local parts = C.wrap(text, width)
     for _, line in ipairs(parts) do
         table.insert(drawn, 1, {text = line, at = counter})
         -- Открытый и прокрученный чат держит место: новое не сбивает чтение.
@@ -136,43 +121,75 @@ function C.init()
     -- рисует своя надпись, как GuiTextField без фона.
     field = ui.field{parent = root, name = "Chat Field", anchor = "top_left", w = 10, h = 10,
                      color = Vec4(0, 0, 0, 0), text = "", max = MAX_INPUT, font = U.FONT, size = 16,
-                     text_color = Vec4(0, 0, 0, 0), shadow_color = Vec4(0, 0, 0, 0), pad = 0}
-    inputText = U.label(root, "Chat Input", "top_left", 0, 0, 10, 10, "", 1)
-    inputText.pad = 0
-    inputText.text_color = Vec4(0xE0 / 255, 0xE0 / 255, 0xE0 / 255, 1)
-    bar.visible, field.visible, inputText.visible = false, false, false
+                     text_color = Vec4(0.88, 0.88, 0.88, 1), shadow_offset = 2, pad = 2 * S}
+    bar.visible, field.visible = false, false
+end
+
+local hudVisible = true
+function C.setHudVisible(on)
+    hudVisible = on
+    if root then U.show(root, on or open) end
 end
 
 function C.isOpen() return open end
 
 function C.openChat()
     if open then return end
-    open, scroll, histIdx, cursorTicks, justOpened = true, 0, #sent + 1, 0, true
+    open, scroll, histIdx, justOpened = true, 0, #sent + 1, true
+    if root then U.show(root, true) end
     field.text = ""
-    field.visible, bar.visible, inputText.visible = true, true, true
+    field.visible, bar.visible = true, true
     field.focused = true
     SetMouseCaptured(false)
-    input.ReleaseAll()
+    if input.DiscardUiInput then input.DiscardUiInput() else input.ReleaseAll() end
 end
 
 local function close()
     open, scroll = false, 0
+    if root then U.show(root, hudVisible) end
     C.justClosed = true          -- Esc этого кадра — чату, а не меню паузы
     field.focused = false
     field.text = ""
-    field.visible, bar.visible, inputText.visible = false, false, false
+    field.visible, bar.visible = false, false
     SetMouseCaptured(true)
-    input.ReleaseAll()
+    if input.DiscardUiInput then input.DiscardUiInput() else input.ReleaseAll() end
 end
 C.close = close
+
+-- Public entry point used by the chat field and its regression test.
+function C.submit(t)
+    local text=t:match("^%s*(.-)%s*$")
+    if require("coop").chat(text) then return true end
+    local command,args=text:match("^/(%S+)%s*(.*)$")
+    command=command and command:lower()
+    if command=="fly" then
+        if args~="" then C.add("Use /fly.");return false end
+        local player=require "player"
+        local flying=player.setFlying(not player.flying)
+        C.add(flying and "Flight on." or "Flight off.")
+        return true
+    end
+    if command=="snow" then
+        local weather=require "weather"
+        local mode=args:lower()
+        if not weather.setSnowMode(mode) then
+            C.add("Use /snow on, /snow off or /snow auto.")
+            return false
+        end
+        require("precipitation").reset()
+        local labels={on="Snowfall on.",off="Snowfall off.",auto="Snowfall: automatic weather."}
+        C.add(labels[mode])
+        return true
+    end
+    C.add("<" .. C.name .. "> " .. text)
+end
 
 local function send()
     local t = (field.text or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if #t > 0 then
         sent[#sent + 1] = t
         if #sent > MAX_LINES then table.remove(sent, 1) end
-        -- Формат — данными сообщения: «<имя> текст» собирает отправитель.
-        C.add("<" .. C.name .. "> " .. t)
+        C.submit(t)
     end
     close()
 end
@@ -207,7 +224,6 @@ local function keys()
         if not (Input.is_key_down("LeftShift") or Input.is_key_down("Shift")) then n = n * 7 end
         scrollBy(n)
     end
-    if #(field.text or "") > MAX_INPUT then field.text = field.text:sub(1, MAX_INPUT) end
 end
 
 -- --- Каждый кадр --------------------------------------------------------------
@@ -219,18 +235,17 @@ function C.update(dt)
     while acc >= 0.05 do
         acc = acc - 0.05
         counter = counter + 1
-        cursorTicks = cursorTicks + 1
     end
-    for _, t in ipairs(pending) do push(t) end
-    pending = {}
     if open then keys() end
-
+    if not open and #pending == 0 and not rows[1].shown then return end
     local Wsz = ui.size()
-    local W, H = math.ceil(Wsz.x / S), math.ceil(Wsz.y / S)
-    local width = math.ceil(C.widthPx() / C.scale)
+    local W, H = math.floor(Wsz.x / S), math.floor(Wsz.y / S)
+    local width = math.max(1, math.min(W - 8, math.floor(C.widthPx() / C.scale)))
+    for _, t in ipairs(pending) do push(t, width) end
+    if #pending > 0 then pending = {} end
     local opacity = C.opacity * 0.9 + 0.1
     local n = C.lineCount()
-    local baseY = H - 48 + 20
+    local baseY = H - 43
     for i = 1, 20 do
         local row = rows[i]
         local line = drawn[i + scroll]
@@ -245,25 +260,30 @@ function C.update(dt)
             alpha = alpha * opacity
         end
         local show = alpha * 255 > 3
-        row.bg.visible, row.text.visible = show, show
+        if row.shown ~= show then
+            row.bg.visible, row.text.visible = show, show
+            row.shown = show
+        end
         if show then
             local y = baseY - (i - 1) * 9
-            row.bg.place(2 * S, (y - 9) * S, (width + 4) * S, 9 * S)
-            row.bg.color = Vec4(0, 0, 0, alpha / 2)
-            row.text.place(2 * S, (y - 8) * S, width * S, 9 * S)
-            row.text.text = line.text
-            row.text.text_color = Vec4(1, 1, 1, alpha)
-            row.text.shadow_color = Vec4(0.25, 0.25, 0.25, alpha)
+            if row.y ~= y or row.width ~= width then
+                row.bg.place(2 * S, (y - 9) * S, (width + 4) * S, 9 * S)
+                row.text.place(4 * S, (y - 9) * S, width * S, 9 * S)
+                row.y, row.width = y, width
+            end
+            if row.line ~= line then row.text.text, row.line = line.text, line end
+            if row.alpha ~= alpha then
+                row.bg.color = Vec4(0, 0, 0, alpha / 2)
+                row.text.text_color = Vec4(1, 1, 1, alpha)
+                row.text.shadow_color = Vec4(0.25, 0.25, 0.25, alpha)
+                row.alpha = alpha
+            end
         end
     end
     if open then
-        bar.place(2 * S, (H - 14) * S, (W - 4) * S, 12 * S)
-        field.place(4 * S, (H - 12) * S, (W - 4) * S, 12 * S)
-        -- Мигающий курсор «_» (cursorCounter / 6 % 2).
-        local caret = (cursorTicks // 6) % 2 == 0 and "_" or ""
-        inputText.text = (field.text or "") .. caret
-        inputText.place(4 * S, (H - 10) * S, (W - 4) * S, 9 * S)
-        field.focused = true
+        local inputWidth = math.max(1, W - 4)
+        bar.place(2 * S, (H - 15) * S, inputWidth * S, 12 * S)
+        field.place(2 * S, (H - 15) * S, inputWidth * S, 12 * S)
     end
 end
 
@@ -282,7 +302,12 @@ function C.selfCheck()
     local hard = #long >= 2 and C.textWidth(long[1]) <= 320 and table.concat(long) == string.rep("W", 100)
     local function fade(age) local d = math.max(0, math.min(1, (1 - age / 200) * 10)); return d * d end
     local timing = fade(179) == 1 and fade(190) < 1 and fade(190) > 0 and fade(200) == 0
-    local all = ok and wrapOk and hard and timing
+    local ru = "Ёжик съел ещё щей"
+    local russian = C.wrap(ru, 37)
+    local unicode = utf8.len(table.concat(russian)) ~= nil
+        and (table.concat(russian):gsub(" ", "")) == (ru:gsub(" ", "")) and widths[0x401] ~= nil
+    for _, line in ipairs(russian) do unicode = unicode and C.textWidth(line) <= 37 end
+    local all = ok and wrapOk and hard and timing and unicode
     return string.format("CHATCHECK: %s размеры=%s перенос=%s длинное_слово=%s затухание=%s",
         all and "PASS" or "FAIL", tostring(ok), tostring(wrapOk), tostring(hard), tostring(timing))
 end

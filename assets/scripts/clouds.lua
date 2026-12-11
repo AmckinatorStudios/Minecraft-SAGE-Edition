@@ -20,7 +20,7 @@ local CELL, THICK, HEIGHT = 12, 4, 128
 local EPS = 1 / 1024
 local MAT = "assets/materials/clouds.sagemat"
 
-local obj
+local obj, offsetX, offsetZ, showBottom, showTop
 
 local function build()
     local pos, nrm, uv, idx = {}, {}, {}, {}
@@ -80,6 +80,8 @@ end
 function Clouds.init()
     obj = SpawnObject("Clouds")
     build()
+    obj.Transform.Scale = Vec3(CELL, 1, CELL)
+    offsetX, offsetZ, showBottom, showTop = nil, nil, nil, nil
 end
 
 function Clouds.update(dt, P)
@@ -93,12 +95,21 @@ function Clouds.update(dt, P)
     d2 = d2 - math.floor(d2 / 2048) * 2048
     local c1, c2 = math.floor(d1), math.floor(d2)
     obj.Transform.Position = Vec3(ex - (d1 - c1) * CELL, HEIGHT + 0.33, ez - (d2 - c2) * CELL)
-    obj.Transform.Scale = Vec3(CELL, 1, CELL)
-    SetMaterialParam(MAT, "uOffset", Vec2((c1 % 256) / 256, (c2 % 256) / 256))
+    if c1 ~= offsetX or c2 ~= offsetZ then
+        offsetX, offsetZ = c1, c2
+        SetMaterialParam(MAT, "uOffset", Vec2((c1 % 256) / 256, (c2 % 256) / 256))
+    end
     -- Низ виден снизу и изнутри слоя, верх — сверху и изнутри (f4 оригинала).
     local f4 = HEIGHT - ey + 0.33
-    SetMaterialParam(MAT, "uShowBottom", f4 > -THICK - 1 and 1 or 0)
-    SetMaterialParam(MAT, "uShowTop", f4 <= THICK + 1 and 1 or 0)
+    local bottom, top = f4 > -THICK - 1 and 1 or 0, f4 <= THICK + 1 and 1 or 0
+    if bottom ~= showBottom then
+        showBottom = bottom
+        SetMaterialParam(MAT, "uShowBottom", bottom)
+    end
+    if top ~= showTop then
+        showTop = top
+        SetMaterialParam(MAT, "uShowTop", top)
+    end
 end
 
 return Clouds

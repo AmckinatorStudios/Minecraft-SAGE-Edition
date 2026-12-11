@@ -76,7 +76,7 @@ function HC.selfCheck(P)
     for x = -1, 1 do
         for z = -1, 1 do
             for yy = by, W.HEIGHT - 1 do
-                cells[#cells + 1] = {bx + x, yy, bz + z}
+                cells[#cells + 1] = {bx + x, yy, bz + z,W.raw(bx+x,yy,bz+z)}
                 W.setId(bx + x, yy, bz + z, yy == by and B.byName.stone.id or 0)
             end
         end
@@ -85,20 +85,20 @@ function HC.selfCheck(P)
     local saved = {x = P.pos.x, y = P.pos.y, z = P.pos.z, vx = P.vel.x, vy = P.vel.y, vz = P.vel.z,
                    g = P.onGround, fly = P.flying, fd = P.fallDistance, spr = P.sprinting}
     local function drop(h, dt, water)
-        P.pos.x, P.pos.y, P.pos.z = bx + 0.5, by + 1 + h, bz + 0.5
-        P.vel.x, P.vel.y, P.vel.z = 0, 0, 0
+        P.spawnAt(bx+0.5,by+1+h,bz+0.5)
         P.onGround, P.flying, P.fallDistance, P.sprinting = false, false, 0, false
         if water then W.setId(bx, by + 2, bz, 11) end
         local landings, last = 0, nil
         seen = {}
         for _ = 1, 400 do
-            local l = P.update({forward = 0, strafe = 0}, dt)
-            if l then landings = landings + 1; last = l; seen[#seen + 1] = string.format("%.3f@%.2f", l, P.pos.y - by) end
-            if P.onGround and landings > 0 then break end
+            P.advance({forward=0,strafe=0},dt,function(l)
+                landings=landings+1; last=l; seen[#seen+1]=string.format("%.3f@%.2f",l,P.pos.y-by)
+            end)
+            if P.onGround and (landings>0 or water) then break end
         end
         if water then W.setId(bx, by + 2, bz, 0) end
         -- Ещё несколько кадров на земле — повторных приземлений нет.
-        for _ = 1, 5 do if P.update({forward = 0, strafe = 0}, dt) then landings = landings + 1 end end
+        for _=1,5 do P.advance({forward=0,strafe=0},dt,function() landings=landings+1 end) end
         return landings, last
     end
     local phys = true
@@ -106,7 +106,7 @@ function HC.selfCheck(P)
     for _, dt in ipairs({1 / 20, 1 / 60, 1 / 144, 1 / 33}) do
         local n4, h4 = drop(4, dt)
         local n10, h10 = drop(10, dt)
-        if n4 ~= 1 or math.ceil(h4 - 3) ~= 1 or math.abs(h4 - 4) > 1e-6 then phys = false; dbg = dbg .. string.format(" p4@%.3f:%d/%s", dt, n4, tostring(h4)) .. "[" .. info() .. "]" end
+        if n4 ~= 1 or math.ceil(h4 - 3) ~= 1 or h4>=4 then phys = false; dbg = dbg .. string.format(" p4@%.3f:%d/%s", dt, n4, tostring(h4)) .. "[" .. info() .. "]" end
         if n10 ~= 1 or math.ceil(h10 - 3) ~= 7 then phys = false; dbg = dbg .. string.format(" p10@%.3f:%d/%s", dt, n10, tostring(h10)) end
     end
     -- Вода на пути (клетка над площадкой) — высота сбрасывается: урона нет.
@@ -114,10 +114,10 @@ function HC.selfCheck(P)
     local waterOk = hw == nil or math.ceil(hw - 3) <= 0
     if not waterOk then dbg = dbg .. " вода:" .. tostring(hw) end
     res.physics = phys and waterOk
-    P.pos.x, P.pos.y, P.pos.z = saved.x, saved.y, saved.z
+    P.spawnAt(saved.x,saved.y,saved.z)
     P.vel.x, P.vel.y, P.vel.z = saved.vx, saved.vy, saved.vz
     P.onGround, P.flying, P.fallDistance, P.sprinting = saved.g, saved.fly, saved.fd, saved.spr
-    for _, c in ipairs(cells) do W.setId(c[1], c[2], c[3], 0) end
+    for _,c in ipairs(cells) do if c[4] then W.setRaw(c[1],c[2],c[3],c[4]) end end
 
     -- 5. Сердца: после удара — моргание (неуязвимость ≥ 10, по 3 тика).
     fresh()

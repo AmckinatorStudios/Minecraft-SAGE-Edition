@@ -12,6 +12,73 @@
 -- lastLightningBolt = 2; он убывает на 1 за тик — это и есть вспышка неба.
 -- ---------------------------------------------------------------------------
 local Weather = {}
+local Calendar = require "seasoncalendar"
+local win, winLast, winterRain, winterCloud, lastRain, lastCloud = 0, 0, 0, 0, 0, 0
+local stage, remaining, winterForced = 3, 900, nil
+local stateRng = 67421
+local snowMode = "auto"
+
+function Weather.getSnowMode() return snowMode end
+function Weather.setSnowMode(mode)
+    if mode~="on" and mode~="off" and mode~="auto" then return false end
+    snowMode=mode
+    return true
+end
+
+function Weather.snowClimate()
+    return snowMode=="on" or Calendar.winter()
+end
+-- clear, overcast, light snow, blizzard: intensity and independent cloud cover.
+local styles = {{0, 0.14}, {0, 0.85}, {0.45, 0.88}, {1, 1}}
+local names = {clear=1, cloudy=2, snow=3, blizzard=4, rain=3, thunder=4}
+local nextStage = {{2,3,3,4}, {3,3,3,4}, {1,2,3,3,4}, {1,2,3,3,4}}
+local winterDuration = {{80,160},{80,200},{900,2000},{400,800}}
+local function durationFor(state)
+    return winterDuration[state][1], winterDuration[state][2]
+end
+local function winterRoll(n)
+    stateRng = (1664525 * stateRng + 1013904223) & 0xffffffff
+    return (stateRng >> 8) % n + 1
+end
+local function approach(v,t,d) return v<t and math.min(t,v+d) or math.max(t,v-d) end
+local function lerp(a,b,p) return a + (b-a)*p end
+local function winterTick()
+    local active = Calendar.winter()
+    winLast = win
+    win = approach(win, active and 1 or 0, .02)
+    lastRain,lastCloud = winterRain,winterCloud
+    if not active then return end
+    if winterForced then stage=winterForced
+    elseif remaining <= 0 then
+        local options=nextStage[stage]
+        stage=options[winterRoll(#options)]
+        local first,last=durationFor(stage)
+        remaining=first+winterRoll(last-first+1)-1
+    else remaining=remaining-1 end
+    winterRain=approach(winterRain,styles[stage][1],.005)
+    winterCloud=approach(winterCloud,styles[stage][2],.004)
+end
+
+function Weather.precipKind(biome)
+    if biome == "desert" then return nil end
+    if Weather.snowClimate() or biome=="snow" then
+        if snowMode~="off" then return "snow" end
+        return nil
+    end
+    return "rain"
+end
+
+function Weather.winterBlend(partial)
+    return snowMode=="on" and 1 or lerp(winLast,win,partial)
+end
+function Weather.winterCloud(partial)
+    return snowMode=="on" and .88 or lerp(lastCloud,winterCloud,partial) * Weather.winterBlend(partial)
+end
+function Weather.snowStrength(partial)
+    partial = partial or 1
+    if snowMode=="off" or not Weather.snowClimate() then return 0 end
+    return Weather.rainStrength(partial)
+end
 
 Weather.raining, Weather.thundering = false, false
 Weather.rainTime, Weather.thunderTime = 0, 0
@@ -25,12 +92,15 @@ local function rand(n) return math.random(0, n - 1) end
 local function clamp01(v) return v < 0 and 0 or (v > 1 and 1 or v) end
 
 function Weather.rainStrength(partial)
-    return Weather.prevRain + (Weather.rain - Weather.prevRain) * partial
+    if snowMode=="on" then return .55 end
+    if snowMode=="off" and Calendar.winter() then return 0 end
+    local base = lerp(Weather.prevRain, Weather.rain, partial)
+    return lerp(base,lerp(lastRain,winterRain,partial),Weather.winterBlend(partial))
 end
 
 function Weather.thunderStrength(partial)
     local t = Weather.prevThunder + (Weather.thunder - Weather.prevThunder) * partial
-    return t * Weather.rainStrength(partial)
+    return t * Weather.rainStrength(partial) * (1 - Weather.winterBlend(partial))
 end
 
 -- Вспышка неба 0..0.45 (getSkyColor: lastLightningBolt − доля тика, ×0.45).
@@ -46,6 +116,7 @@ Weather.strike = strike
 
 -- Один игровой тик. chunks — сколько участков загружено.
 function Weather.tick(chunks)
+    winterTick()
     if Weather.lastBolt > 0 then Weather.lastBolt = Weather.lastBolt - 1 end
 
     if Weather.thunderTime <= 0 then
@@ -67,8 +138,9 @@ function Weather.tick(chunks)
     Weather.rain = clamp01(Weather.rain + (Weather.raining and 0.01 or -0.01))
 
     -- isThundering / isRaining; по участку — шанс 1/100000 за тик.
-    if Weather.thunderStrength(1) > 0.9 and Weather.rainStrength(1) > 0.2 then
-        for _ = 1, chunks do
+    if not Calendar.winter() and Weather.thunderStrength(1) > 0.9 and Weather.rainStrength(1) > 0.2 then
+        local n=type(chunks)=="function" and chunks() or chunks
+        for _ = 1, n do
             if rand(100000) == 0 then strike() end
         end
     end
@@ -92,6 +164,13 @@ end
 
 -- Сразу поставить погоду (проверка снимками, команда): сила — сразу полная.
 function Weather.set(kind)
+    winterForced = Calendar.winter() and names[kind] or nil
+    if winterForced then
+        stage = winterForced
+        winterRain,winterCloud=styles[stage][1],styles[stage][2]
+        lastRain,lastCloud=winterRain,winterCloud
+        win,winLast=1,1
+    end
     Weather.raining = kind == "rain" or kind == "thunder"
     Weather.thundering = kind == "thunder"
     Weather.rain = Weather.raining and 1 or 0
@@ -102,16 +181,80 @@ function Weather.set(kind)
 end
 
 function Weather.save()
-    return {raining = Weather.raining, thundering = Weather.thundering, rainTime = Weather.rainTime,
-            thunderTime = Weather.thunderTime, rain = Weather.rain, thunder = Weather.thunder}
+    return {snowMode=snowMode,raining = Weather.raining, thundering = Weather.thundering, rainTime = Weather.rainTime,
+            thunderTime = Weather.thunderTime, rain = Weather.rain, thunder = Weather.thunder,
+            winter={tempo=2,stage=stage,ticks=remaining,rain=winterRain,cloud=winterCloud,rng=stateRng}}
 end
 
 function Weather.load(t)
+    winterForced = nil
+    snowMode="auto"
+    if type(t)=="table" then Weather.setSnowMode(t.snowMode) end
+    local w = type(t) == "table" and t.winter or nil
+    if type(w) ~= "table" then w={} end
+    stage = math.max(1,math.min(#styles,math.floor(tonumber(w.stage) or 3)))
+    if w.tempo~=2 and stage<3 then stage,w=3,{} end
+    local first,last=durationFor(stage)
+    remaining=math.max(0,math.min(last,math.floor(tonumber(w.ticks) or first)))
+    winterRain=clamp01(tonumber(w.rain) or styles[stage][1])
+    winterCloud=clamp01(tonumber(w.cloud) or styles[stage][2])
+    stateRng=math.floor(tonumber(w.rng) or 67421) & 0xffffffff
+    lastRain,lastCloud=winterRain,winterCloud
+    win=Calendar.winter() and 1 or 0
+    winLast=win
     if type(t) ~= "table" then return end
     Weather.raining, Weather.thundering = t.raining == true, t.thundering == true
     Weather.rainTime, Weather.thunderTime = t.rainTime or 0, t.thunderTime or 0
     Weather.rain, Weather.thunder = t.rain or 0, t.thunder or 0
     Weather.prevRain, Weather.prevThunder = Weather.rain, Weather.thunder
+end
+
+-- Pure climate/persistence check. Only the test clock and private winter state
+-- are touched; no world data, game time, or global RNG is changed.
+function Weather.selfCheck()
+    local getWinter = Calendar.winter
+    local save = {win,winLast,winterRain,winterCloud,lastRain,lastCloud,stage,remaining,winterForced,stateRng,snowMode}
+    snowMode="auto"
+    local active = true
+    Calendar.winter = function() return active end
+    local ok, why = pcall(function()
+        win,winLast,winterRain,lastRain,winterCloud,lastCloud=1,1,0,0,0.14,0.14
+        stage,remaining,winterForced,stateRng=1,0,nil,67421
+        local seen={}
+        for _=1,64 do
+            remaining=0
+            winterTick()
+            seen[stage]=true
+        end
+        assert(seen[1] and seen[2] and seen[3] and seen[4],"cycle did not reach all four profiles")
+        stage,remaining,winterForced,stateRng=3,900,nil,67421
+        winterRain,lastRain=styles[3][1],styles[3][1]
+        local snowy, dry, maxDry=0,0,0
+        for _=1,24000 do
+            winterTick()
+            if Weather.snowStrength()>=.08 then snowy,dry=snowy+1,0
+            else dry=dry+1; maxDry=math.max(maxDry,dry) end
+        end
+        assert(snowy>=.85*24000 and maxDry<=400,"snow cadence")
+        winterForced=4
+        for _=1,220 do winterTick() end
+        assert(Weather.snowStrength()==1 and Weather.winterCloud(1)==1,"blizzard strength")
+        assert(Weather.precipKind("desert")==nil and Weather.precipKind("plains")=="snow","winter biome filter")
+        active=false
+        for _=1,50 do winterTick() end
+        assert(Weather.winterBlend(1)<1e-8 and Weather.snowStrength()==0 and
+            Weather.precipKind("plains")=="rain" and Weather.precipKind("snow")=="snow","live thaw")
+        assert(Weather.setSnowMode("on") and Weather.precipKind("plains")=="snow" and
+            Weather.precipKind("desert")==nil and Weather.snowStrength()>.5,"manual snow")
+        assert(Weather.save().snowMode=="on","manual snow persists")
+        assert(Weather.setSnowMode("off") and Weather.snowStrength()==0 and
+            Weather.precipKind("snow")==nil and Weather.precipKind("plains")=="rain","manual off preserves rain")
+        assert(not Weather.setSnowMode("no") and Weather.getSnowMode()=="off","bad mode")
+        assert(Weather.setSnowMode("auto") and Weather.precipKind("snow")=="snow","auto restore")
+    end)
+    win,winLast,winterRain,winterCloud,lastRain,lastCloud,stage,remaining,winterForced,stateRng,snowMode=table.unpack(save,1,11)
+    Calendar.winter=getWinter
+    return "WINTERWEATHERCHECK: " .. (ok and "PASS four_profiles strength biomes live_thaw" or ("FAIL " .. tostring(why)))
 end
 
 return Weather

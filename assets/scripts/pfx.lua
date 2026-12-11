@@ -122,6 +122,98 @@ local KINDS = {
         return e
     end,
     -- Искра костной муки (happy_villager.png): ×0.99 за тик.
+    reddust = function()
+        local e = base()
+        e.Texture = smokeStrip() -- vanilla reddust uses the same shrinking 7..0 frames
+        e.TilesX, e.TilesY = 8, 1
+        e.Flipbook = "overLifetime"
+        e.Cycles = 1
+        e.MaxParticles = 1024
+        e.Drag = drag(0.96)
+        e.UseCollision = true
+        e.Collision = "world"
+        e.CollisionMask = Col.PARTICLES
+        e.CollisionRadius = 0.012
+        e.Bounce = 0
+        e.Friction = .30
+        e:SetSizeOverLifetime({{0,0},{1/32,1},{1,1}})
+        return e
+    end,
+    rainSplash = function()
+        local e = base()
+        sheet(e, 19)
+        e.Flipbook = "random"
+        e.MaxParticles = 1024
+        e.GravityScale = 0.06 * 400 / 9.81
+        e.Drag = drag(0.98)
+        e.UseCollision = true
+        e.Collision = "world"
+        e.CollisionMask = Col.PARTICLES
+        e.CollisionRadius = 0.01
+        e.Bounce = 0
+        e.Friction = 0.30
+        e:SetColorOverLifetime({{0, 1, 1, 1, 1}, {0.64, 1, 1, 1, 1}, {1, 1, 1, 1, 0}})
+        return e
+    end,
+    waterSplash = function()
+        local e = base()
+        sheet(e, 19)
+        e.MaxParticles = 144
+        e.GravityScale = .04 * 400 / 9.81
+        e.Drag = drag(.98)
+        e.UseCollision = true
+        e.Collision = "world"
+        e.CollisionMask = Col.PARTICLES
+        e.CollisionRadius = .01
+        e.Bounce = 0
+        e.Friction = .3
+        return e
+    end,
+    waterBubble = function()
+        local e = base()
+        sheet(e, 32)
+        e.MaxParticles = 128
+        e.Force = Vec3(0,.8,0)
+        e.Drag = drag(.85)
+        return e
+    end,
+    waterMotes = function()
+        local e = base()
+        sheet(e, 0)
+        e.MaxParticles = 96
+        return e
+    end,
+    waterDrip = function()
+        local e = base()
+        sheet(e, 112)
+        e.MaxParticles = 64
+        e.GravityScale = .06 * 400 / 9.81
+        e.UseCollision = true
+        e.Collision = "world"
+        e.CollisionMask = Col.PARTICLES
+        e.CollisionRadius = .01
+        e.Bounce = 0
+        e.Friction = .3
+        return e
+    end,
+    snowballPoof = function()
+        local e=base()
+        e.Texture="assets/textures/items/snowball.png"
+        e.TilesX,e.TilesY=4,4
+        e.Flipbook="random"
+        e.MaxParticles=1024
+        e.GravityScale=16/9.81
+        e.Drag=drag(.98)
+        return e
+    end,
+    snowballBubble = function()
+        local e=base()
+        sheet(e,32)
+        e.MaxParticles=384
+        e.Force=Vec3(0,1,0)
+        e.Drag=drag(.88)
+        return e
+    end,
     happy = function()
         local e = base()
         e.Texture = "assets/textures/particle/happy_villager.png"
@@ -151,7 +243,7 @@ function Pf.spawn(kind, list)
             velocity = Vec3((p.vx or 0) * 20, (p.vy or 0) * 20, (p.vz or 0) * 20),
             lifetime = math.max(1, p.life or 20) * TICK,
             size = p.size,
-            color = Vec4(p.r or 1, p.g or 1, p.b or 1, 1),
+            color = Vec4(p.r or 1, p.g or 1, p.b or 1, p.a or 1),
             frame = p.frame,
             rotation = 0,
         }
@@ -163,6 +255,12 @@ end
 function Pf.count(kind)
     if not ready[kind] then return 0 end
     return fx.count("sagecraft_" .. kind)
+end
+
+function Pf.clear(kind)
+    if not ready[kind] then return end
+    RemoveParticleStream("sagecraft_" .. kind)
+    ready[kind] = nil
 end
 
 return Pf

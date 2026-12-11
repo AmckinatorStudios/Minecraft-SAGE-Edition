@@ -6,6 +6,9 @@
 -- Модули — обычные require: общее состояние мира одно на все скрипты.
 -- ---------------------------------------------------------------------------
 local W      = require "world"
+local Fluid  = require "fluid"
+local WaterFx = require "waterfx"
+local FluidInteraction = require "fluidinteraction"
 local B      = require "blocks"
 local G      = require "gen"
 local A      = require "atlas"
@@ -14,12 +17,19 @@ local L      = require "light"
 local P      = require "player"
 local Sky    = require "sky"
 local Clouds = require "clouds"
+local Precip = require "precipitation"
+local Calendar = require "seasoncalendar"
+local WinterGround = require "winterground"
+local Ore = require "redstoneore"
 local Inv    = require "inventory"
 local Hud    = require "hud"
+local HudLayout = require "hudlayout"
 local Act    = require "interact"
 local Drops  = require "drops"
+local XP     = require "experience"
 local Avatar = require "avatar"
 local Hand   = require "hand"
+local HeldLight = require "heldlight"
 local Save   = require "save"
 local Auto   = require "autopilot"
 local Furn   = require "furnace"
@@ -29,12 +39,18 @@ local Music  = require "music"
 local Snd    = require "sounds"
 local Anim   = require "anim"
 local Arrows = require "arrows"
+local Snowballs=require "snowballs"
 local Map    = require "map"
 local Mat    = require "mat"
+local Camera = require "playercamera"
+local Hurt   = require "hurt"
 local Pano   = require "panorama"
 local Worlds = require "worlds"
 local Prof   = require "profile"
 local Col    = require "colliders"
+local Coop,CoopGame=require("coop"),require("coopgame")
+local lanRestartMessage
+
 
 local playerObj, cameraObj
 local started = false
@@ -43,11 +59,12 @@ local deferredChecks = nil     -- --gencheck: проверки, что идут 
 local loading = false
 local worldOpen = false        -- мир выбран и строится/идёт (до этого — только меню)
 local quitting = nil           -- «Save and Quit to Title» по шагам
-local hidePlayerHand = false
+local hidePlayerHand, hideHud = false, false
 local thirdPerson = 0          -- 0 — глазами, 1 — сзади, 2 — спереди
 local MOUSE_SENS = 0.15
 local MOUSE_INVERT = false
 
+local boundOffKey="F"
 local function bindControls()
     BindAction("Forward",   {"W", "UP"})
     BindAction("Back",      {"S", "DOWN"})
@@ -61,11 +78,12 @@ local function bindControls()
     BindAction("Pick",      "MOUSE_MIDDLE")
     BindAction("Inventory", "E")
     BindAction("Drop",      "Q")
+    BindAction("Swap Off Hand","F")
     BindAction("View",      "F5")
     BindAction("Debug",     "F3")
+    BindAction("Hide HUD",  "F1")
     BindAction("Screenshot", "F2")
     BindAction("MenuConfirm", {"ENTER", "KP_ENTER"})
-    BindAction("Fly",       "F")
     BindAction("Skin",      "K")
     BindAction("Chat",      "T")
     BindAction("Pause",     "ESCAPE")
@@ -80,6 +98,7 @@ local function readInput()
     if IsActionDown("Right") then inp.strafe = inp.strafe + 1 end
     if IsActionDown("Left") then inp.strafe = inp.strafe - 1 end
     inp.jump = IsActionDown("Jump")
+    inp.jumpPressed = WasActionPressed("Jump")
     inp.sneak = IsActionDown("Sneak")
     inp.descend = inp.sneak
     inp.sprintPressed = WasActionPressed("Sprint")
@@ -91,108 +110,104 @@ local function readInput()
     return inp
 end
 
--- Поле зрения (EntityRenderer.updateFovModifierHand / getFOVModifier):
--- множитель тянется к цели за тик наполовину; цель — ×1.1 в полёте и
--- (скорость/шаг + 1)/2 — при беге (×1.3 скорости) это ×1.15; в воде ×60/70.
-local fovMod, fovAcc = 1, 0
-local function updateFov(dt)
-    local target = 1
-    if P.flying then target = target * 1.1 end
-    if P.sprinting then target = target * (1.3 + 1) / 2 end
-    fovAcc = fovAcc + dt
-    local n = 0
-    while fovAcc >= 0.05 and n < 5 do
-        fovAcc, n = fovAcc - 0.05, n + 1
-        fovMod = fovMod + (target - fovMod) * 0.5
-        fovMod = math.max(0.1, math.min(1.5, fovMod))
-    end
-    local c = cameraObj and cameraObj:GetCamera()
-    if c and not Pano.active then
-        local f = Menu.options.fov * fovMod
-        if P.headInWater then f = f * 60 / 70 end
-        c.Fov = f
-    end
-end
-
+local xpView={}
 local function placeCamera()
-    local ex, ey, ez = P.eye()
-    -- Глаза в приседе ниже на 0.08 — плавно, по доле приседа.
-    ey = P.pos.y + P.EYE + (P.EYE_SNEAK - P.EYE) * Anim.sneak
-    playerObj.Transform.Position = Vec3(P.pos.x, P.pos.y, P.pos.z)
+    local x, y, z = P.viewPosition()
+    local ex, ey, ez = P.viewEye()
+    playerObj.Transform.Position = Vec3(x, y, z)
     playerObj.Transform.Rotation = Vec3(0, P.yaw, 0)
-    local cam = cameraObj.Transform
-    -- Покачивание при ходьбе (setupViewBobbing) — то же, что у руки: мир
-    -- рисуется с ним, значит камера стоит с обратным ему.
-    local bobInv = Mat.inverseRigid(Hand.bobMatrix())
-    -- Проверка снимками: камера по кругу у игрока (--orbit=градусы, 90 — справа).
+    local dx, dy, dz = P.lookDir()
+
+    -- Optional QA orbit; normal F5 uses the interpolated eye and a solid sweep.
     local orbit = tonumber(LaunchArg("orbit") or "")
+    local m
     if orbit and thirdPerson ~= 0 then
-        local m = Mat.identity()
+        m = Mat.identity()
         local r = math.rad(orbit)
         Mat.translate(m, math.sin(r) * 3.2, 1.1, math.cos(r) * 3.2)
         Mat.rotate(m, orbit, 0, 1, 0)
         Mat.rotate(m, -6, 1, 0, 0)
-        Mat.applyTo(cameraObj, m)
-        Sky.follow(cameraObj)
-        return
-    end
-    -- Наклон от удара (hurtCameraEffect): в пространстве глаза — первым,
-    -- до покачивания и взгляда; камере — обратный ему, последним.
-    local hurtInv = Mat.identity()
-    Mat.rotate(hurtInv, -require("hurt").roll(), 0, 0, 1)
-    if thirdPerson == 0 then
-        local m = Mat.identity()
-        Mat.translate(m, 0, ey - P.pos.y, 0)
-        Mat.rotate(m, P.pitch, 1, 0, 0)
-        Mat.applyTo(cameraObj, Mat.mul(Mat.mul(m, bobInv), hurtInv))
     else
-        -- Камера отходит назад (или вперёд) по лучу взгляда, но не сквозь стену.
-        local dx, dy, dz = P.lookDir()
-        local sign = thirdPerson == 1 and -1 or 1
-        local dist = 4
-        for t = 0.2, 4, 0.1 do
-            local x, y, z = ex + dx * t * sign, ey + dy * t * sign, ez + dz * t * sign
-            if B.opaque[W.get(math.floor(x), math.floor(y), math.floor(z))] then dist = t - 0.3; break end
-        end
-        local lx, ly, lz = dx * dist * sign, dy * dist * sign, dz * dist * sign
-        -- Камера — дочерняя у игрока (повёрнутого на yaw): смещение в его осях.
-        local yr = math.rad(P.yaw)
-        local cx = lx * math.cos(yr) - lz * math.sin(yr)
-        local cz = lx * math.sin(yr) + lz * math.cos(yr)
-        local m = Mat.identity()
-        Mat.translate(m, cx, ey - P.pos.y + ly, cz)
-        if thirdPerson == 1 then Mat.rotate(m, P.pitch, 1, 0, 0)
-        else Mat.rotate(m, 180, 0, 1, 0); Mat.rotate(m, -P.pitch, 1, 0, 0) end
-        Mat.applyTo(cameraObj, Mat.mul(Mat.mul(m, bobInv), hurtInv))
+        local bob = Camera.bobMatrix(Anim, Menu.options.viewBobbing)
+        m = Camera.localPose(ex, ey, ez, y, dx, dy, dz, P.yaw, P.pitch, thirdPerson, bob, Hurt.roll())
+    end
+    Mat.applyTo(cameraObj, m)
+    local cam = cameraObj:GetCamera()
+    local rendered = cameraObj:WorldPosition()
+    if cam and not Pano.active then
+        local fov = Camera.fov(Menu.options.fov, P.renderFraction(), FluidInteraction.point(rendered.x,rendered.y,rendered.z))
+        if math.abs(cam.Fov - fov) > 0.0001 then cam.Fov = fov end
     end
     Sky.follow(cameraObj)
+    xpView.x,xpView.y,xpView.z=rendered.x,rendered.y,rendered.z
+    local r=math.rad(P.yaw)
+    local c,s=math.cos(r),math.sin(r)
+    xpView.fx,xpView.fy,xpView.fz=-c*m[3]-s*m[11],-m[7],s*m[3]-c*m[11]
+    xpView.rx,xpView.ry,xpView.rz=c*m[1]+s*m[9],m[5],-s*m[1]+c*m[9]
+    xpView.ux,xpView.uy,xpView.uz=c*m[2]+s*m[10],m[6],-s*m[2]+c*m[10]
+    xpView.fov=cam and cam.Fov or 70
+    return ex, ey, ez, dx, dy, dz, rendered
 end
 
 -- Мир: сохранение, зерно, игрок, рюкзак — ПОСЛЕ выбора в меню (или сразу —
 -- для прогонов и снимков). До этого ничего не генерируется.
+local resolveSpawn=false
+local function bootGenMode()
+    if LaunchFlag("legacygen") then return G.LEGACY end
+    if LaunchFlag("terrain3") then return G.CLASSIC end
+    return G.LATEST
+end
+local function bootBiome()
+    local f=(LaunchArg("genbiome") or ""):lower()
+    if f=="ice_plains" or f=="iceplains" then f="snow" end
+    if f=="plains" or f=="forest" or f=="desert" or f=="snow" then return f end
+end
 local function openWorld(w)
-    Save.slot, Save.world = w.slot, w
-    local loaded = (not w.new) and Save.load() or nil
-    local seed = tonumber(LaunchArg("seed") or "")
-    if loaded and loaded.seed then seed = loaded.seed end
-    -- Новому миру — своё случайное зерно (как у 1.7.10 без поля «Seed»).
-    if not seed then seed = w.new and math.random(1, 2147483646) or 1337 end
-    G.init(seed)
+    local loaded,err
+    if w.lan then loaded=w.data
+    elseif not w.new and not LaunchFlag("fresh") then loaded,err=Save.load(w.slot) end
+    if err then
+        logError("SAGE Craft: " .. err .. " (" .. w.slot .. ")")
+        return false,err
+    end
+    Save.slot,Save.world,Save.data=w.slot,w,loaded
+    Save.guest=w.lan==true
+    if not w.lan then CoopGame.saved=loaded and loaded.lanPeers or {} end
+    local seed=math.tointeger(tonumber(LaunchArg("seed") or ""))
+    if loaded and loaded.seed then seed=loaded.seed end
+    if not seed then seed=w.new and math.random(0) or 1337 end
+    local version=loaded and loaded.gen or bootGenMode()
+    local biome=loaded and loaded.biome or not loaded and bootBiome() or nil
+    if biome and not require("genbiomes").climate[biome] then biome=nil end
+    if version>=G.CLASSIC and (not tasks or not tasks.run) and not LaunchFlag("syncgen") then
+        return false,"The world generator needs a current SAGE Player with background tasks."
+    end
+    G.init(seed,version,biome)
+    require("herobrine").load(loaded and loaded.herobrine, w.new == true and w.herobrineEnabled == true, seed)
+    resolveSpawn=G.version>=G.CLASSIC and not (loaded and loaded.player)
+    P.setFlying(false)
     Inv.init(loaded and loaded.inventory)
     C.edits = loaded and loaded.edits or {}
+    Fluid.reset(loaded and loaded.fluids,loaded~=nil)
+    WaterFx.reset();P.onDrown=WaterFx.onDrown
+    WinterGround.reset()
     Furn.load(loaded and loaded.furnaces)
     Map.load(loaded and loaded.maps)
     require("plants").load(loaded and loaded.plants)
     -- Свиньи и участки, где животные уже появлялись (до генерации участков).
-    require("crops").load(loaded and loaded.crops)
+    require("crops").load() -- all generated and edited cells are indexed as their chunks load
     require("chest").load(loaded and loaded.chests)
+    require("zombie").clear()
     require("pig").load(loaded and loaded.pigs)
     require("pig").loadChunks(loaded and loaded.pigChunks)
-    C.radius = tonumber(LaunchArg("view") or "") or C.radius
 
     local sx, sy, sz = G.spawnPoint()
     -- Компас смотрит на точку появления мира (World.getSpawnPoint).
-    require("needle").spawnX, require("needle").spawnZ = sx + 0.5, sz + 0.5
+    local savedSpawn=loaded and loaded.spawn
+    local sx0,sz0=sx,sz
+    if type(savedSpawn)=="table" and type(savedSpawn.x)=="number" and type(savedSpawn.z)=="number" then sx0,sz0=savedSpawn.x,savedSpawn.z end
+    local offset=G.version==G.LEGACY and .5 or 0
+    require("needle").spawnX,require("needle").spawnZ=sx0+offset,sz0+offset
     if loaded and loaded.player then
         sx, sy, sz = loaded.player.x, loaded.player.y, loaded.player.z
         P.yaw, P.pitch = loaded.player.yaw or 0, loaded.player.pitch or 0
@@ -237,26 +252,43 @@ local function openWorld(w)
     end
     Sky.init()
     Clouds.init(seed)
+    Precip.reset()
     Hud.init()
     require("chat").init()
     Hud.loading(false)          -- загрузку показывает меню (Loading world)
     Hand.init(cameraObj)
     Avatar.init(playerObj)
     Drops.init()
+    Drops.load(loaded and loaded.drops)
+    XP.init()
+    XP.load(loaded and loaded.experience)
+    XP.onPickup = function(x,y,z)
+        Snd.event("entity.experience_orb.pickup",x,y,z,0.1,0.5*((math.random()-math.random())*0.7+1.8))
+    end
+    XP.onLevel = function(x,y,z,level)
+        Snd.event("entity.player.levelup",x,y,z,0.75*math.min(level/30,1),1)
+    end
+    Snowballs.clear()
+    Inv.restorePending(loaded and loaded.pendingInventory)
     Act.init()
     Auto.init()
     Menu.applyOptions()
     worldOpen, loading = true, true
     Hud.setVisible(false)
     Inv.setHudVisible(false)
-    if w.new then Save.write() end      -- мир в списке сразу, даже если игру закроют на загрузке
+    if w.new and not Save.write() then logError("SAGE Craft: could not create initial save") end      -- мир в списке сразу, даже если игру закроют на загрузке
     log("SAGE Craft: opening world '" .. w.name .. "' (" .. w.slot .. ")" .. (w.new and ", new" or ""))
+    return true
 end
 
 -- Настройки (меню Options) — к игре.
 function Menu.applyOptions()
     local o = Menu.options
-    if not tonumber(LaunchArg("view") or "") then C.radius = o.render end
+    local bind=Menu.offHandKey()
+    if bind~=boundOffKey and RebindAction("Swap Off Hand",bind) then boundOffKey=bind end
+    SetUIPixelViewport(Menu.guiScale(), 320, 240, require("ui").HUD)
+    o.render = C.clampRadius(o.render)
+    C.radius = C.clampRadius(tonumber(LaunchArg("view") or "") or o.render)
     -- Мышь (EntityRenderer.updateCameraAndRender): f = s·0.6 + 0.2,
     -- градусов на пиксель — f³·8·0.15; ось Y — с переворотом по настройке.
     local f = o.sensitivity * 0.6 + 0.2
@@ -274,10 +306,17 @@ function Menu.applyOptions()
     if c and not Pano.active then c.Fov = o.fov end
 end
 
+local function pauseWorldAudio(paused)
+    if not audio.pause_bus then return end
+    for _, c in ipairs(Menu.SOUND_CATEGORIES) do audio.pause_bus(c[1], paused) end
+    audio.pause_bus("sfx", paused)
+end
+
 local function startGame()
-    -- Сборщик мусора — поколенческий: игра порождает горы короткоживущих
-    -- таблиц (меши, частицы, векторы), и обычный инкрементальный не
-    -- успевал — память Lua росла до сотен мегабайт и кадр дёргался на сборке.
+    assert(fx and fx.ReplaceQuadStream and fx.SetQuadStreamActive and fx.QuadStreamSize,
+        "SAGE Craft R29 requires the Particle Quad Stream API; use its bundled player or update Sage Editor")
+    -- Keep the same collector as R10; the long-session weather regression
+    -- was accumulating native mesh geometry, not the GC policy.
     collectgarbage("generational")
     bindControls()
     playerObj = FindObject("Player")
@@ -294,13 +333,27 @@ local function startGame()
         {layers = {"default"}, clear_depth = true},
         {layers = {Hand.LAYER}, clear_depth = true, fov = 70, near = 0.05},
     })
+    local atlasStart = Time.clock()
     A.build()
-    if LaunchFlag("gencheck") then G.init(tonumber(LaunchArg("seed") or "") or 1337) end
+    log(string.format("SAGE Craft: atlas ready in %.1f ms", (Time.clock() - atlasStart) * 1000))
+    if LaunchFlag("gencheck") then G.init(math.tointeger(tonumber(LaunchArg("seed") or "")) or 1337,bootGenMode(),bootBiome()) end
     -- Проверка генерации без игры: --gencheck (итог — строка GENCHECK в логе).
     if LaunchFlag("gencheck") then
         log(G.selfCheck())
+        -- Legacy GENCHECK used to populate gameplay fixtures as a side effect.
+        -- Build a small flat test-only plot instead of generating mountains on the main thread.
+        if G.version>=G.CLASSIC then
+            local y=62
+            for cz=0,5 do for cx=0,6 do
+                local c=W.newChunk(cx,cz)
+                c.generated=true
+                local s=W.section(c,y>>4,true)
+                for i=1,256 do s[i+(y&15)*256]=B.byName.grass.id|(15<<W.SKY_SHIFT) end
+            end end
+        end
         log(Anim.selfCheck())
         log(Sky.selfCheck())
+        log(require("weather").selfCheck())
         log(require("lightmap").selfCheck())
         log(Inv.selfCheck())
         log(require("chat").selfCheck())
@@ -328,20 +381,42 @@ local function startGame()
                 function() return require("bounds").selfCheck() end,
                 function() if not A.iconsReady then return nil end return A.selfCheck() end,
                 function() return Menu.soundSelfCheck() end,
+                function() return Inv.furnaceXpCheck() end,
                 function() return require("needle").selfCheck() end,
                 function() return P.sprintSelfCheck() end,
                 function() return require("door").selfCheck() end,
+                function() return require("door").escapeSelfCheck() end,
                 function() return require("light").metaSelfCheck() end,
                 function() return require("ladder").selfCheck() end,
                 function() return require("trapdoor").selfCheck() end,
+                function() return require("trapdoor").climbSelfCheck() end,
                 function() return require("ui").durabilitySelfCheck() end,
                 function() return B.facingSelfCheck() end,
+                function() return Act.logSelfCheck(P) end,
+            function() return require("heatlogcheck").logs() end,
+            function() return require("heatlogcheck").ice(P) end,
+            function() return require("droptest").check(P) end,
+            function() return require("offhandcheck").check(P) end,
+            function() if not A.iconsReady then return nil end return Avatar.checkHeld(P) end,
+            function() return require("droptest").iceMesh(P) end,
+            function() return require("itemtooltip").selfCheck() end,
+            function() return require("panecheck").check(P) end,
+    function() return require("bucketcheck").check() end,
+    function() return require("torchfencecheck").check() end,
+    function() return require("pathcheck").check() end,
+    function() return require("doublegrasscheck").check(P) end,
+    function() return require("pigcheck").raycastCheck() end,
+            function() return require("fencecheck").check(P) end,
+            function() return Act.breadSelfCheck(P) end,
+                function() return Act.winterSupportCheck(P) end,
+                function() return Snowballs.selfCheck(P) end,
                 function() return require("particles").selfCheck() end,
                 function() return require("pigmodel").selfCheck() end,
                 function() return require("pigcheck").selfCheck(P) end,
                 function() return require("cropcheck").selfCheck(P) end,
                 function() return require("chestcheck").selfCheck(P) end,
                 function() return require("hurtcheck").selfCheck(P) end,
+                function() return require("cameracheck").selfCheck() end,
                 function() return Col.selfCheck(P) end,
             }
             local fx, fy, fz = 4, W.surface(4, 4) + 1, 4
@@ -378,25 +453,50 @@ local function startGame()
             log(string.format("FALLCHECK: %s в_полёте=%s за_5_тиков=%.3f лёг=%s",
                 (inFlight and smooth and landed) and "PASS" or "FAIL", tostring(inFlight), expect, tostring(landed)))
         end
-        W.chunks = {}
+        W.chunks,W.dirty,W.colDirty={},{},{}
+        W.seasonCollider,W.seasonMesh={},{}
         local miss = Inv.checkLayout()
         log(string.format("UICHECK: %s клеток_мимо=%d", miss == 0 and "PASS" or "FAIL", miss))
     end
     Pano.init(cameraObj)
-    Menu.init({version = "0.1.0"})
+    Menu.init({version = "0.1.0 Snow R33"})
+    log("SAGE Craft: 0.1.0 Snow R33")
     Menu.onOpenWorld = openWorld
+    CoopGame.configure(function(data)
+        return openWorld{slot="lan_guest",name="LAN World",folder="LAN",lan=true,data=data}
+    end,function(reason)
+        game.Restart("LAN_CLOSED:"..tostring(reason))
+    end)
+    Menu.onOpenLan=function()
+        local ok,msg=Coop.open(Save.world.name or "LAN World")
+        return ok,msg
+    end
+    Menu.onJoinLan=function(code)
+        return Coop.joinCode(code)
+    end
     Menu.onOptions = function() Menu.applyOptions() end
-    Menu.onQuitToTitle = function() quitting = {stage = 0, t = 0} end
+    Menu.onPause = pauseWorldAudio
+    Menu.onResume = function() pauseWorldAudio(false) end
+    Menu.onQuitToTitle = function()
+        if Coop.guest() then Coop.stop();game.Restart(Music.snapshot());return end
+        Coop.stop();quitting = {stage = 0, t = 0}
+    end
     Menu.applyOptions()
+    if lanRestartMessage then
+        Menu.openTitle();Menu.screens.serverUnavailable.message(lanRestartMessage)
+        Menu.go("serverUnavailable");return
+    end
     -- Прогоны и снимки (автопилот, --nomenu, демо) — сразу в мир прежнего
     -- слота «world»; обычный запуск — титульный экран.
     local direct = Auto.wanted() or LaunchFlag("nomenu") or LaunchFlag("gencheck") or LaunchFlag("openinv")
         or LaunchFlag("craftdemo") or LaunchFlag("dropdemo") or LaunchFlag("furnacedemo")
         or (LaunchArg("crack") or "") ~= ""
     if direct then
-        openWorld({slot = "world", name = "World", folder = "World"})
+        local ok=openWorld({slot = "world", name = "World", folder = "World"})
+        if not ok then Menu.openTitle() end
     else
         Menu.openTitle()
+        log("SAGE Craft: main menu ready")
         -- Для снимков: сразу нужный экран (--menu=select|create|options|delete|rename).
         local m = LaunchArg("menu") or ""
         if m ~= "" then
@@ -413,6 +513,14 @@ end
 function OnStart(entity)
 end
 
+function OnQuit()
+    local wasGuest=Save.guest;Coop.stop()
+    if not wasGuest and worldOpen and not loading and not LaunchFlag("nosave") then
+        if Save.write() then log("SAGE Craft: world saved on exit")
+        else logError("SAGE Craft: save on exit failed for " .. Save.slot) end
+    end
+end
+
 -- Запуск не удался — одна понятная ошибка, а не поток следствий: без
 -- интерфейса и рук каждый кадр падал бы на nil в другом модуле, а движок
 -- снимал бы скрипт целиком, не сказав причины.
@@ -426,15 +534,24 @@ local useFor = nil
 local quitAfterShot = nil
 function takeScreenshot()
     local path = game.screenshot()
-    Hud.chat("Saved screenshot as " .. (path:match("[^/\\]+$") or path))
+    Hud.chat("Saved screenshot: " .. path)
     log("Screenshot: " .. path)
 end
 
 function OnUpdate(entity, dt)
     if failed then return end
+    Coop.tick(math.min(dt,.25),worldOpen and not loading and not quitting)
+    Calendar.update(dt)
+    Prof.enabled = Hud.debug or LaunchFlag("profile")
     Prof.frameBegin()
     if not started then
         started = true
+        if game.TakeRestartData then
+            local data=game.TakeRestartData()
+            if type(data)=="string" and data:sub(1,11)=="LAN_CLOSED:" then
+                lanRestartMessage=data:sub(12)
+            else Music.restore(data) end
+        end
         local ok, err = pcall(startGame)
         if not ok then
             failed = true
@@ -447,8 +564,11 @@ function OnUpdate(entity, dt)
             return
         end
     end
+    HudLayout.update()
+    Music.update(worldOpen and not quitting and "game" or "menu",
+        loading or quitting ~= nil or (worldOpen and Menu.active))
     -- Иконки предметов — порциями (atlas.lua: A.stepIcons).
-    Prof.run("icons", A.stepIcons, 2)
+    if not loading then Prof.run("icons", A.stepIcons, 2) end
     -- Отложенные самопроверки (--gencheck): по одной за кадр.
     if deferredChecks and #deferredChecks > 0 and worldOpen and not loading then
         local fn = table.remove(deferredChecks, 1)
@@ -459,6 +579,7 @@ function OnUpdate(entity, dt)
             log(ok and line or ("CHECKERROR: " .. tostring(line)))
         end
     end
+    local motionDt = math.min(dt, 0.25)
     dt = math.min(dt, 0.1)
     -- F11 — полный экран, как в Minecraft: в меню и в мире, запоминается.
     if WasActionPressed("Fullscreen") then
@@ -472,7 +593,6 @@ function OnUpdate(entity, dt)
     -- Титульный экран и меню без мира: мира ещё нет, генерация не идёт.
     if not worldOpen then
         Prof.run("menu", Menu.update, dt)
-        Prof.run("music", Music.update, dt, true)
         Prof.frameEnd(dt)
         return
     end
@@ -483,10 +603,12 @@ function OnUpdate(entity, dt)
     if quitting then
         quitting.t = quitting.t + dt
         if quitting.stage == 0 then
+            WaterFx.reset()
             Menu.go(nil)
             Hud.setVisible(false)
             Inv.setHudVisible(false)
             hidePlayerHand = true
+            HeldLight.update(P, 0)
             quitting.stage, quitting.t = 1, 0
         elseif quitting.stage == 1 and quitting.t > 0.25 then
             Save.world.preview = game.screenshot("previews/" .. Save.slot .. ".png")
@@ -495,8 +617,15 @@ function OnUpdate(entity, dt)
             Menu.saving()
             quitting.stage, quitting.t = 3, 0
         elseif quitting.stage == 3 and quitting.t > 0.2 then
-            if not LaunchFlag("nosave") then Save.write() end
-            game.Restart()
+            if not LaunchFlag("nosave") and not Save.write() then
+                quitting=nil
+                Hud.setVisible(not hideHud)
+                Inv.setHudVisible(not hideHud)
+                Menu.saveFailed()
+                logError("SAGE Craft: save failed; returning to the pause menu")
+                return
+            end
+            game.Restart(Music.snapshot())
             quitting.stage = 4
         end
         Menu.update(dt)
@@ -508,14 +637,19 @@ function OnUpdate(entity, dt)
 
     if loading then
         -- Мир вокруг спавна строится до того, как игрок упадёт в пустоту.
-        local busy = C.update(P.pos.x, P.pos.z, 40)
+        local full=LaunchFlag("gencheck") or LaunchFlag("autopilot") or (LaunchArg("shotat") or "")~=""
+        if C.genError then
+            Menu.loading("Terrain generation failed. See the game log.",0)
+            Menu.update(dt)
+            return
+        end
+        local busy=C.update(P.pos.x,P.pos.z,40,not full and (G.version>=G.CLASSIC and 2 or 4) or nil)
         -- В игру — как только построены участки вокруг игрока (радиус 2,
         -- 5×5): остальное догружается уже в игре, по бюджету кадра. Раньше
         -- экран загрузки ждал весь радиус обзора (~200 участков, свет и меши)
         -- — вход в мир шёл секунды. Проверки и снимки ждут весь мир: им
         -- нужен готовый, одинаковый от запуска к запуску.
-        local quick = 2
-        local full = LaunchFlag("gencheck") or LaunchFlag("autopilot") or (LaunchArg("shotat") or "") ~= ""
+        local quick=(G.version>=G.CLASSIC or C.radius==2) and 1 or 2
         local need = full and (2 * C.radius + 1) * (2 * C.radius + 1) or (2 * quick + 1) * (2 * quick + 1)
         local have = 0
         if full then
@@ -531,18 +665,31 @@ function OnUpdate(entity, dt)
         end
         Menu.loading("Building terrain", math.min(1, have / math.max(1, need)))
         Menu.update(dt)
+        if resolveSpawn and C.readyAround(P.pos.x,P.pos.z,quick) then
+            local x,y,z=G.pickSpawn(P.pos.x,P.pos.z)
+            P.pos.x,P.pos.y,P.pos.z=x,y,z
+            require("needle").spawnX,require("needle").spawnZ=x,z
+            resolveSpawn=false
+        end
         -- Коллайдеры вокруг игрока — до входа: иначе первые кадры луч прицела
         -- не видит блоков (их тела ещё не собраны).
         local colReady = C.readyAround(P.pos.x, P.pos.z, 1) and Col.update(P.pos.x, P.pos.y, P.pos.z, 8)
-        if colReady and (not busy or (not full and C.readyAround(P.pos.x, P.pos.z, quick))) then
+        if colReady and (not Coop.guest() or not CoopGame.awaitHost) and (full and not busy or not full and C.readyAround(P.pos.x, P.pos.z, quick)) then
             loading = false
             -- Время из параметра — с момента входа в мир: загрузка его не сдвигает.
             Sky.setTime(tonumber(LaunchArg("time") or ""))
             Menu.enterGame()
+            local s,n=C.stats.genStages,C.stats.genSamples
+            if s and n and n>0 then
+                log(string.format("GEN3PROFILE: %d chunks, average ms biome=%.3f density_surface=%.3f caves=%.3f ores=%.3f decoration=%.3f light_total=%.3f mesh_total=%.3f",n,s[1]*1000/n,s[2]*1000/n,s[3]*1000/n,s[4]*1000/n,s[5]*1000/n,C.stats.light*1000,C.stats.mesh*1000))
+            end
             Hud.setVisible(true)
+            if LaunchFlag("debughud") and not Hud.debug then Hud.toggleDebug() end
             Inv.setHudVisible(true)
             if LaunchFlag("pause") then Menu.open() end
             P.spawnAt(P.pos.x, P.pos.y, P.pos.z)
+            Anim.reset()
+            Camera.reset()
             -- Для снимков ночного света: факелы кольцом вокруг игрока.
             if LaunchFlag("torches") then
                 for _, d in ipairs({{3, 0}, {-3, 2}, {0, -4}, {2, 4}}) do
@@ -768,7 +915,9 @@ function OnUpdate(entity, dt)
                 -- Клик по южной грани стены (сторона 3): люк в клетке перед ней.
                 Act.setBlock(x - 2, y, z, Tr.id(), Tr.metaFor(x - 2, y, z, 3, 0.2))
                 Act.setBlock(x, y + 1, z, Tr.id(), Tr.metaFor(x, y + 1, z, 3, 0.8))
-                Act.setBlock(x + 2, y, z, Tr.id(), Tr.metaFor(x + 2, y, z, 3, 0.2) | 4)
+                local Lad = require "ladder"
+                for dy=0,1 do Act.setBlock(x+2,y+dy,z,B.byName.ladder.id,Lad.metaFor(x+2,y+dy,z,3)) end
+                Act.setBlock(x + 2, y+2, z, Tr.id(), Tr.metaFor(x + 2, y+2, z, 3, 0.2) | 4)
                 Inv.add(Tr.id(), 2)
                 Inv.add(B.byName.wooden_door.id, 3)
             end
@@ -853,14 +1002,18 @@ function OnUpdate(entity, dt)
         if was < 5 and shotDemo >= 5 then game.screenshot("screenshots/shotdemo_chat.png"); shotDemo = nil end
     end
 
-    -- Музыка меню — только на титульном экране (не в паузе по Esc).
-    Music.update(dt, false)
-    if Menu.active then
-        -- Пауза (Game menu): одиночная игра стоит, кадр рисуется.
+    if WasActionPressed("Screenshot") then takeScreenshot() end
+    if Menu.active and not Coop.active() then
+        -- Stream the new distance without advancing gameplay when paused.
+        if C._r ~= C.radius or not C._settled then
+            Prof.run("chunks",C.update,P.pos.x,P.pos.z,C.budgetMs)
+            Sky.update(0,P)
+        end
         Menu.update(dt)
         local held = Inv.current()
-        Avatar.update(dt, P, thirdPerson ~= 0, held and held.id or 0)
-        Hand.update(dt, thirdPerson == 0, P, held and held.id or 0)
+        local off=Inv.current("off")
+        Avatar.update(dt,P,thirdPerson~=0,held and held.id or 0,off and off.id or 0)
+        Hand.update(dt, thirdPerson == 0 and not hideHud, P, held and held.id or 0, Menu.options.viewBobbing)
         placeCamera()
         return
     end
@@ -868,19 +1021,29 @@ function OnUpdate(entity, dt)
     -- растворение надо (иначе он остаётся на экране навсегда).
     if Menu.fading() then Menu.update(dt) end
 
+    local lanMenuWasActive=Menu.active
+    if Menu.active and Coop.active() then Menu.update(dt) end
     -- Чат: открыт — клавиши его (буквы, Enter, Esc), игра стоит на месте.
     local Chat = require "chat"
     Chat.update(dt)
     local chatting = Chat.isOpen() or Chat.justClosed
     if not chatting and not Inv.screenOpen and WasActionPressed("Chat") then
+        Act.cancelHandUse()
         Chat.openChat()
         chatting = true
     end
 
-    if not chatting then
-        if WasActionPressed("Inventory") then Inv.toggleScreen() end
+    if not chatting and not lanMenuWasActive then
+        if WasActionPressed("Inventory") then Act.cancelHandUse();Inv.toggleScreen() end
         if WasActionPressed("Pause") then
-            if Inv.screenOpen then Inv.toggleScreen() else Menu.open() end
+            if Inv.screenOpen then
+                Inv.toggleScreen()
+            else
+                Act.cancelHandUse()
+                Menu.open()
+                Prof.frameEnd(dt)
+                return
+            end
         end
         if Act.openTable then
             Act.openTable = false
@@ -893,15 +1056,18 @@ function OnUpdate(entity, dt)
         end
         if WasActionPressed("View") then thirdPerson = (thirdPerson + 1) % 3 end
         if WasActionPressed("Debug") then Hud.toggleDebug() end
-        -- F2 — снимок экрана, как в Minecraft: файл по времени в screenshots/
-        -- каталога игры, в чат — его имя.
-        if WasActionPressed("Screenshot") then takeScreenshot() end
-        if WasActionPressed("Fly") then P.flying = not P.flying; P.vel.y = 0 end
+        if WasActionPressed("Hide HUD") then
+            hideHud = not hideHud
+            Hud.setVisible(not hideHud)
+            Inv.setHudVisible(not hideHud)
+            Chat.setHudVisible(not hideHud)
+            Act.hideOutline = hideHud
+        end
         if WasActionPressed("Skin") then Avatar.nextSkin() end
     end
 
     local inp
-    if Inv.screenOpen or chatting then
+    if Inv.screenOpen or chatting or Menu.active or lanMenuWasActive then
         inp = {forward = 0, strafe = 0}
     else
         inp = Auto.active and Auto.input(dt) or readInput()
@@ -910,10 +1076,15 @@ function OnUpdate(entity, dt)
         for i = 1, 9 do
             if WasActionPressed("Slot " .. i) then Inv.select(i) end
         end
+        if WasActionPressed("Swap Off Hand") then
+            Act.cancelHandUse()
+            Inv.swapOffhand()
+        end
         local wheel = GetScrollDelta()
         if wheel ~= 0 then Inv.select(((Inv.selected - 1 - (wheel > 0 and 1 or -1)) % 9) + 1) end
     end
 
+    CoopGame.input=inp
     -- Пока предмет используется (едят, пьют, натягивают лук, держат блок),
     -- шаг ×0.2 и бег сбит (EntityPlayerSP.onLivingUpdate).
     if Anim.use then
@@ -921,10 +1092,25 @@ function OnUpdate(entity, dt)
         inp.sprintPressed = false
         P.sprinting = false
     end
+    if Coop.guest() and CoopGame.awaitHost then motionDt=0 end
     local walkedBefore = P.walkDist
-    local fall = Prof.run("player", P.update, inp, dt)
     local heldNow = Inv.current()
-    Prof.run("anim", Anim.update, dt, P, heldNow and heldNow.id or 0, Inv.selected)
+    local heldNowId, heldNowSlot = heldNow and heldNow.id or 0, Inv.selected
+    Anim.prepare(P, heldNowId, heldNowSlot)
+    Prof.run("player", P.advance, inp, motionDt, function(fall)
+        local p = P.pos
+        require("crops").fallenUpon(math.floor(p.x), math.floor(p.y - 0.2), math.floor(p.z), fall)
+        require("hurt").fall(fall)
+    end, function(player, dx, dz)
+        Anim.simulationTick(player, heldNowId, heldNowSlot, heldNow)
+        Anim.tickOff(Inv.current("off"))
+        local u=Anim.use or Anim.offUse
+        Camera.tick(player,u and u.action=="bow" and u.max-u.count or nil)
+        Ore.walk(player, dx, dz)
+        WaterFx.tick(player,dx,dz)
+        if not Coop.guest() then Prof.run("fluid",Fluid.step,64,.0015) end
+    end)
+    Prof.run("anim", Anim.present, P, dt, P.renderFraction())
     -- Шаги — как у 1.7.10: путь по земле копится с множителем 0.6, звук —
     -- при каждом переходе через целое (то есть раз в 1/0.6 блока); в воде
     -- и в полёте тихо. Материал — у блока под ногами.
@@ -932,47 +1118,78 @@ function OnUpdate(entity, dt)
         local before, after = math.floor(walkedBefore * 0.6), math.floor(P.walkDist * 0.6)
         if after > before then
             local fx, fy, fz = math.floor(P.pos.x), math.floor(P.pos.y - 0.2), math.floor(P.pos.z)
-            Snd.step(W.get(fx, fy, fz), P.pos.x, P.pos.y, P.pos.z)
+            local snow=B.byName.snow_layer.id
+            local below=W.get(fx,fy,fz)
+            local upper=W.get(fx,fy+1,fz)
+            Snd.step(upper==snow and snow or below, P.pos.x, P.pos.y, P.pos.z)
         end
     end
-    if fall then
-        -- Entity.updateFallState: сначала блок под ногами (onFallenUpon —
-        -- грядку вытаптывает с шансом высота − 0.5), затем fall(): урон
-        -- ceil(высота − 3), звуки damage.fall* и поверхности (hurt.lua).
-        require("crops").fallenUpon(math.floor(P.pos.x), math.floor(P.pos.y - 0.2), math.floor(P.pos.z), fall)
-        require("hurt").fall(fall)
-    end
-
     require("hurt").update(dt)
+    local streamStart=Time.clock()
     Prof.run("chunks", C.update, P.pos.x, P.pos.z, C.budgetMs)
     -- Блоки рядом с игроком — в физику движка (луч прицела, удары частиц).
-    Prof.run("colliders", Col.update, P.pos.x, P.pos.y, P.pos.z, 2)
+    Prof.run("colliders", Col.update, P.pos.x, P.pos.y, P.pos.z, 1)
 
-    if not Inv.screenOpen and not chatting then Prof.run("interact", Act.update, dt, Auto.active and Auto.actions() or nil) end
+    if not Menu.active and not lanMenuWasActive and not Inv.screenOpen and not chatting then Prof.run("interact", Act.update, dt, Auto.active and Auto.actions() or nil) end
+    if Coop.guest() then
+        Drops.update(dt);require("pig").update(dt,P);require("zombie").update(dt,P)
+    end
+    if not Coop.guest() then
     Prof.run("drops", Drops.update, dt)
     Prof.run("pigs", require("pig").update, dt, P)
-    Prof.run("crops", require("crops").update, dt)
+    Prof.run("zombies", require("zombie").update, motionDt, P)
+    Prof.run("crops", require("crops").update, dt, P)
     Prof.run("chests", require("chest").update, dt)
+    end
     require("needle").update(dt, P)
     Prof.run("particles", require("particles").update, dt)
+    if not Coop.guest() then
     Prof.run("falling", Fall.update, dt)
     Prof.run("furnaces", Furn.update, dt)
     Prof.run("plants", require("plants").update, dt)
     Prof.run("torches", require("torch").update, dt, P)
-    Prof.run("sky", Sky.update, dt, P)
+    Prof.run("season", WinterGround.update, motionDt, P, require("weather").snowStrength())
+    end
+    if Coop.guest() then Fall.update(dt) end
     Prof.run("clouds", Clouds.update, dt, P)
+    if not Coop.guest() then
     Prof.run("arrows", Arrows.update, dt, P)
+    Prof.run("snowballs",Snowballs.update,motionDt,P)
+    end
+    if Coop.guest() then Arrows.update(dt,P);Snowballs.update(dt,P) end
     local held = Inv.current()
     local heldId = held and held.id or 0
+    local off=Inv.current("off")
+    local torch=B.byName.torch.id
+    HeldLight.update(P,off and off.id==torch and torch or heldId)
     Map.heldNumber = held and held.id == B.byName.filled_map.id and held.wear or nil
-    Prof.run("avatar", Avatar.update, dt, P, thirdPerson ~= 0, heldId)
-    Avatar.updatePreview(P, heldId)
-    Prof.run("hand", Hand.update, dt, thirdPerson == 0 and not hidePlayerHand, P, heldId)
-    updateFov(dt)
-    placeCamera()
+    local offId=off and off.id or 0
+    Prof.run("avatar", Avatar.update, dt, P, thirdPerson ~= 0, heldId,offId)
+    Avatar.updatePreview(P,heldId,offId)
+    Prof.run("hand", Hand.update, dt, thirdPerson == 0 and not hidePlayerHand and not hideHud, P, heldId, Menu.options.viewBobbing)
+    local ox, oy, oz, vx, vy, vz, rainEye = placeCamera()
+    if not Inv.screenOpen and not chatting then
+        Prof.run("herobrine", require("herobrine").update, motionDt, P.pos, xpView, Sky.rain)
+    end
+    P.canCollectExperience = Hud.health>0
+    Prof.run("experience",XP.update,motionDt,P,xpView)
+    Prof.run("waterfx",WaterFx.present,dt,rainEye.x,rainEye.y,rainEye.z,P.yaw,P.pitch,thirdPerson==0 and not hideHud)
+    Prof.run("sky",Sky.update,dt,P,WaterFx.depth())
+    Prof.run("precipitation",Precip.update,motionDt,rainEye.x,rainEye.y,rainEye.z,Sky.rain or 0,
+        Time.clock()-streamStart>.004)
+    if not Inv.screenOpen and not chatting and not hideHud then
+        -- As in the original, purely visual bob/hurt never changes the pick ray.
+        Act.drawOutline(ox, oy, oz, vx, vy, vz)
+    end
     Prof.run("hud", Hud.update, dt)
     Prof.run("inventory", Inv.update, dt)
     Prof.run("save", Save.tick, dt)
     Auto.update(dt)
     Prof.frameEnd(dt)
 end
+
+function OnNetConnected() Coop.connected() end
+function OnNetDisconnected() Coop.disconnected() end
+function OnClientConnected(id) Coop.clientConnected(id) end
+function OnClientDisconnected(id) Coop.clientDisconnected(id) end
+function OnNetMessage(name,data,sender) Coop.message(name,data,sender) end

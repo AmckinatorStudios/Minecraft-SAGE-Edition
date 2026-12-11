@@ -36,9 +36,28 @@ end
 
 local PLANKS = {"planks", "birch_planks", "spruce_planks", "jungle_planks", "acacia_planks", "dark_oak_planks"}
 
+for _, material in ipairs(B.shapeMaterials) do
+    local slab, vertical, stairs=material.."_slab",material.."_vertical_slab",material.."_stairs"
+    if B.byName[slab] then
+        shaped(slab,6,{"BBB"},{B=material})
+        shapeless(vertical,1,{slab})
+        shapeless(slab,1,{vertical})
+    end
+    if B.byName[stairs] then shaped(stairs,4,{"B  ","BB ","BBB"},{B=material}) end
+end
+
+shaped("snow",1,{"SS","SS"},{S="snowball"})
+shaped("bread",1,{"WWW"},{W="wheat"})
+shaped("glass_pane",16,{"GGG","GGG"},{G="glass"})
+for _,w in ipairs(B.fenceWoods) do
+    shaped(w[1].."_fence",3,{"DSD","DSD"},{D=w[2],S="stick"})
+    shaped(w[1].."_fence_gate",1,{"SDS","SDS"},{D=w[2],S="stick"})
+end
+shaped("iron_bars",16,{"III","III"},{I="iron_ingot"})
 shapeless("planks", 4, {"log"})
 shapeless("birch_planks", 4, {"birch_log"})
 for _, w in ipairs({"spruce", "jungle", "acacia", "dark_oak"}) do shapeless(w .. "_planks", 4, {w .. "_log"}) end
+shaped("bucket", 1, {"I I", " I "}, {I = "iron_ingot"})
 shaped("shears", 1, {" I", "I "}, {I = "iron_ingot"})
 shaped("stick", 4, {"P", "P"}, {P = PLANKS})
 shaped("crafting_table", 1, {"PP", "PP"}, {P = PLANKS})

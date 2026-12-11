@@ -176,6 +176,7 @@ function CC.selfCheck(P)
     res.save = ld ~= nil and ld.slots[7] and ld.slots[7].wear == 33 and ld.slots[27].n == 17 and ld.slots[1] == nil
     for _, v in pairs(Ch.list) do CM.destroy(v.model) end
     Ch.list = keep
+    Ch.reindex()
 
     -- 10. Окно: 176 × (114 + rows·18) — 168 и 222.
     res.gui = Inv.chestHeight(3) == 168 and Inv.chestHeight(6) == 222
@@ -285,6 +286,40 @@ function CC.selfCheck(P)
     local metaSaved = ev ~= nil and (ev >> 10) == W.meta(bx + 2, y, bz + 1) and (ev & 0x3FF) == Ch.ID
     res.state = fresh and same and kinds and metaSaved
 
+    -- A date transition must swap materials on existing meshes and refresh
+    -- an unchanged inventory stack without touching world or storage state.
+    local Calendar, Atlas, UI = require "seasoncalendar", require "atlas", require "ui"
+    local savedFestive = Calendar.festive
+    local modelA, modelB
+    local okHoliday, whyHoliday = pcall(function()
+        local holiday = false
+        Calendar.festive = function() return holiday end
+        modelA, modelB = CM.create("single"), CM.create("left")
+        local ra, rb = modelA.root, modelB.root
+        local slot = {icon={}, count={}, barBack={}, barTrack={}, barFill={}}
+        local stack = {id=Ch.ID, n=1}
+        UI.setSlot(slot, stack)
+        local before = slot.icon.sprite
+        local beforeTiles, beforeHand = Atlas.itemTiles(Ch.ID), require("hand").meshKey(Ch.ID)
+        assert(before and modelA.material == CM.MAT and modelB.material == CM.MAT_DOUBLE)
+        holiday = true
+        CM.retarget(modelA, "single"); CM.retarget(modelB, "left")
+        UI.setSlot(slot, stack)
+        local after = slot.icon.sprite
+        assert(modelA.root == ra and modelB.root == rb and modelA.material == CM.MAT_FESTIVE and
+            modelB.material == CM.MAT_DOUBLE_FESTIVE)
+        assert(after and (before[1] ~= after[1] or before[2] ~= after[2]) and Atlas.festiveIcon(Ch.ID))
+        assert(Atlas.itemTiles(Ch.ID) ~= beforeTiles and require("hand").meshKey(Ch.ID) ~= beforeHand)
+        holiday = false
+        CM.retarget(modelB, "right"); UI.setSlot(slot, stack)
+        assert(modelB.root == rb and modelB.material == CM.MAT_DOUBLE and slot.icon.sprite[1] == before[1] and
+            slot.icon.sprite[2] == before[2])
+    end)
+    Calendar.festive = savedFestive
+    CM.destroy(modelA); CM.destroy(modelB)
+    res.festive = okHoliday
+    if not okHoliday then res.why = res.why .. " festive: " .. tostring(whyHoliday) end
+
     -- Убрать за собой.
     for _, k in ipairs({{1, 1}, {2, 1}, {3, 2}, {6, 1}, {6, 2}, {10, 5}}) do
         local cc = Ch.list[bx + k[1] .. "," .. y .. "," .. bz + k[2]]
@@ -300,7 +335,7 @@ function CC.selfCheck(P)
         if ed then ed[(t[1] & 15) + (t[3] & 15) * 16 + t[2] * 256] = nil end
     end
     local keys = {"facing", "pairs", "view", "blocked", "lid", "shift", "hotbar", "spill", "save", "gui", "sounds", "model",
-                  "state"}
+                  "state", "festive"}
     local all, parts = true, {}
     for _, k in ipairs(keys) do
         if not res[k] then all = false end

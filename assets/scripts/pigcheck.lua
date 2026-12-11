@@ -147,7 +147,6 @@ function PC.selfCheck(P)
         and math.abs(ld.x - sv.x) < 1e-9
     while #Pig.list > 0 do Pig.remove(#Pig.list) end
     Pig.list = keepList
-    Pig.list[#Pig.list + 1] = sv
 
     -- 9. Еда и печь.
     local raw, cooked = B.byName.porkchop_raw, B.byName.porkchop_cooked
@@ -171,6 +170,28 @@ function PC.selfCheck(P)
         parts[#parts + 1] = k .. "=" .. tostring(res[k] and true or false)
     end
     return "PIGCHECK: " .. (ok and "PASS " or "FAIL ") .. table.concat(parts, " ")
+end
+
+function PC.raycastCheck()
+    local old=Raycast
+    local target=SpawnObject("QA Retired Hitbox")
+    local id=target.Id
+    local fakePig={dead=false}
+    Pig.byHitbox[id]=fakePig
+    Raycast=function() return {object=target,distance=2} end
+    local ok,result=pcall(function()
+        local pig,dist=Pig.raycast(0,0,0,0,0,1,3)
+        assert(pig==fakePig and dist==2,"live hitbox was not picked")
+        DestroyObject(target)
+        assert(not target:Valid(),"hitbox not retired")
+        assert(Pig.raycast(0,0,0,0,0,1,3)==nil,"stale hitbox should be ignored")
+        return "PIGRAYCHECK: PASS live and destroyed GameObject in a ray result"
+    end)
+    Raycast=old
+    Pig.byHitbox[id]=nil
+    if target:Valid() then DestroyObject(target) end
+    assert(ok,result)
+    return result
 end
 
 return PC

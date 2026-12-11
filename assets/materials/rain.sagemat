@@ -1,0 +1,1 @@
+{"cull":"none","opacity":0.99,"blend":"alpha","filtering":"nearest","vertexShader":"assets/shaders/rain.vert","fragmentShader":"assets/shaders/rain.frag","textures":{"uRain":"assets/textures/environment/rain.png","uLightCells":"sagecraft_lightmap"},"params":{}}

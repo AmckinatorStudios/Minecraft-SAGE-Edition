@@ -24,6 +24,11 @@
 local W = require "world"
 local B = require "blocks"
 local CM = require "chestmodel"
+local Resident=require "resident"
+local live=Resident.new(Resident.present,function(c)
+    if c.model then CM.destroy(c.model);c.model=nil end
+    c.lid,c.plid,c.users=0,0,0
+end)
 
 local Ch = {}
 
@@ -43,6 +48,7 @@ function Ch.at(x, y, z)
     if not c and W.get(x, y, z) == Ch.ID then
         c = {x = x, y = y, z = z, slots = {}, lid = 0, plid = 0, users = 0}
         Ch.list[k] = c
+        live:set(k,x,z,c)
     end
     return c
 end
@@ -115,7 +121,8 @@ function Ch.placed(x, y, z, meta, pair, setBlock)
     -- Новый блок — новое пустое хранилище (новый TileEntityChest): старое с
     -- этой клетки не всплывает.
     local old = Ch.list[key(x, y, z)]
-    if old then CM.destroy(old.model) end
+    if old then CM.destroy(old.model);old.model=nil end
+    live:erase(key(x,y,z))
     Ch.list[key(x, y, z)] = nil
     Ch.at(x, y, z)
     if pair and W.meta(pair[1], pair[2], pair[3]) ~= meta then
@@ -214,6 +221,7 @@ function Ch.broken(x, y, z)
         end
     end
     CM.destroy(c.model)
+    live:erase(k)
     Ch.list[k] = nil
     return spawned
 end
@@ -279,7 +287,7 @@ end
 
 local function render(c, t)
     local loaded = W.chunk(c.x // 16, c.z // 16)
-    if not (loaded and loaded.built) or not isChestAt(c.x, c.y, c.z) then
+    if not (loaded and loaded.built and not loaded.hidden) or not isChestAt(c.x, c.y, c.z) then
         if c.model then CM.destroy(c.model); c.model = nil end
         return
     end
@@ -295,11 +303,11 @@ function Ch.update(dt)
     local n = 0
     while acc >= TICK and n < 5 do
         acc, n = acc - TICK, n + 1
-        for _, c in pairs(Ch.list) do Ch.tickOne(c) end
+        for _, c in pairs(live.active) do Ch.tickOne(c) end
     end
     if n == 5 then acc = 0 end
     local t = acc / TICK
-    for _, c in pairs(Ch.list) do render(c, t) end
+    for _, c in pairs(live.active) do render(c, t) end
 end
 
 -- --- Сохранение (TileEntityChest.writeToNBT: Items — Slot, id, Count, Damage) --
@@ -307,7 +315,13 @@ end
 function Ch.serialize()
     local out = {}
     for _, c in pairs(Ch.list) do
-        if isChestAt(c.x, c.y, c.z) then
+        local cx,cz=c.x//16,c.z//16
+        local chunk=W.chunk(cx,cz)
+        local saved=require("chunks").edits[W.ckey(cx,cz)]
+        local i=(c.x&15)+16*(c.z&15)+256*c.y
+        local placed=saved and ((saved[i] or 0)&1023)==Ch.ID
+        if chunk and chunk.generated and isChestAt(c.x,c.y,c.z)
+            or (not chunk or not chunk.generated) and placed then
             local items = {}
             for i = 1, Ch.SIZE do
                 local s = c.slots[i]
@@ -320,8 +334,14 @@ function Ch.serialize()
 end
 
 function Ch.clear()
+    live:clear()
     for _, c in pairs(Ch.list) do CM.destroy(c.model) end
     Ch.list = {}
+end
+
+function Ch.reindex()
+    live:clear()
+    for k,c in pairs(Ch.list) do live:set(k,c.x,c.z,c) end
 end
 
 function Ch.load(data)
@@ -334,7 +354,9 @@ function Ch.load(data)
                 c.slots[it.slot] = {id = it.id, n = it.n, wear = it.wear}
             end
         end
-        Ch.list[key(d.x, d.y, d.z)] = c
+        local k=key(d.x,d.y,d.z)
+        Ch.list[k]=c
+        live:set(k,d.x,d.z,c)
     end
 end
 

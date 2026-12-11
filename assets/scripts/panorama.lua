@@ -33,12 +33,11 @@ end
 function Pano.init(cameraObj)
     cam = cameraObj
     for k = 0, 5 do
-        local tex = "assets/ui/panorama/panorama_" .. k .. ".png"
-        material("sagecraft_pano_" .. k, {texture = tex, unlit = true, double_sided = true})
+        local appearance = "assets/materials/menu_panorama/" .. k .. ".sagemat"
         local o = SpawnObject("Panorama " .. k)
         o:SetParent(cameraObj)
         faceMesh().apply(o)
-        SetMaterial(o, "sagecraft_pano_" .. k)
+        SetMaterial(o, appearance)
         faces[k] = o
     end
     Pano.show(false)

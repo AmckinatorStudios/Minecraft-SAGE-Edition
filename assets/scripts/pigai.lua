@@ -406,7 +406,7 @@ local function newTasks()
         should = function(p, _, t)
             if p.age >= 0 then return false end
             local best, bd
-            for _, o in ipairs(Pig.list) do
+            for _, o in ipairs(Pig.near(p,8)) do
                 if o ~= p and not o.dead and o.age >= 0 and math.abs(o.x - p.x) <= 8 and math.abs(o.y - p.y) <= 4
                     and math.abs(o.z - p.z) <= 8 then
                     local dx, dy, dz = o.x - p.x, o.y - p.y, o.z - p.z
@@ -508,7 +508,7 @@ end
 
 function AI.nearbyMate(p)
     local best, bd
-    for _, o in ipairs(Pig.list) do
+    for _, o in ipairs(Pig.near(p,8)) do
         if o ~= p and not o.dead and o.love > 0 and math.abs(o.x - p.x) <= 8 and math.abs(o.y - p.y) <= 8
             and math.abs(o.z - p.z) <= 8 then
             local dx, dy, dz = o.x - p.x, o.y - p.y, o.z - p.z
@@ -523,7 +523,7 @@ end
 function AI.spawnBaby(p, m)
     p.age, m.age, p.love, m.love = 6000, 6000, 0, 0
     local baby = Pig.spawn(p.x, p.y, p.z, p.yaw, -24000)
-    require("hud").addXp(rnd(1, 7))
+    require("experience").spawn(p.x,p.y+.25,p.z,rnd(1,7))
     for _ = 1, 7 do Pig.heart(p) end
     return baby
 end

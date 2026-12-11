@@ -120,7 +120,12 @@ end
 -- нижней половины или nil.
 function D.place(setBlock, x, y, z, yaw)
     if y < 1 or y + 1 >= W.HEIGHT then return nil end
-    if not replaceable(W.get(x, y, z)) or not replaceable(W.get(x, y + 1, z)) then return nil end
+    local Snow=require "snowblock"
+    local function free(yy)
+        local id=W.get(x,yy,z)
+        return replaceable(id) or Snow.canReplace(id,W.meta(x,yy,z))
+    end
+    if not free(y) or not free(y+1) then return nil end
     if not supports(W.get(x, y - 1, z)) then return nil end
     local dir = D.facingFromYaw(yaw)
     local b0, b1 = 0, 0
@@ -246,6 +251,85 @@ function D.selfCheck()
     return string.format("DOORCHECK: %s направление=%s поставлена=%s закрыта=%s открыта=%s петли=%s поломка=%s пкм=%s",
         ok and "PASS" or "FAIL", tostring(facingOk), tostring(placed), tostring(closedOk), tostring(openOk),
         tostring(hingeOk), tostring(brokeOk), tostring(viaClick))
+end
+
+-- Toggle a real door state while standing where its new panel will be.
+-- The movement under test is the same fixed-tick controller as gameplay.
+function D.escapeSelfCheck()
+    local P, Hud, Snd = require "player", require "hud", require "sounds"
+    local p,v = P.pos,P.vel
+    local snapshot = {p.x,p.y,p.z,v.x,v.y,v.z,P.yaw,P.pitch,P.onGround,P.flying,
+        P.sprinting,P.sneaking,P.fallDistance,P.walkDist,P.sprintTimer,Hud.food,Hud.exhaustion}
+    local get,meta,dirty,play = W.get,W.meta,W.markDirty,Snd.play3d
+    local cells = {}
+    local function key(x,y,z) return (x*4096 + y)*4096 + z end
+    local function put(x,y,z,id,m) cells[key(x,y,z)] = id | ((m or 0)<<10) end
+    W.get=function(x,y,z) return (cells[key(x,y,z)] or 0) & 1023 end
+    W.meta=function(x,y,z) return (cells[key(x,y,z)] or 0) >> 10 end
+    W.markDirty=function() end
+    Snd.play3d=function() end
+    local function check()
+        local stone,id = B.byName.stone.id,doorId()
+        local move = {forward=1,strafe=0}
+        local function ticks(t)
+            for _=1,t do P.advance(move,.05,function() end) end
+        end
+        local function spawn(x,z,yaw)
+            P.flying=false
+            P.spawnAt(x,70,z); P.yaw,P.pitch=yaw,0; P.onGround=true
+            Hud.food=20
+        end
+        for dir=0,3 do
+            for hinge=0,1 do
+                for opens=0,1 do
+                    cells={}
+                    for x=-2,2 do for z=-2,2 do put(x,69,z,stone) end end
+                    put(0,70,0,id,dir | (opens==0 and 4 or 0))
+                    put(0,71,0,id,8|hinge)
+                    local target = D.box(dir | (opens<<2) | (hinge<<4))
+                    local thinX = target[4]-target[1]<.5
+                    local low = thinX and target[1]==0 or not thinX and target[3]==0
+                    local side = low and .25 or .75
+                    local yaw = thinX and (low and 270 or 90) or (low and 180 or 0)
+                    local x,z = thinX and side or .5, thinX and .5 or side
+                    local wx,wz = thinX and (low and 1 or -1) or 0, not thinX and (low and 1 or -1) or 0
+                    put(wx,70,wz,stone); put(wx,71,wz,stone)
+                    local tag = " dir="..dir.." hinge="..hinge.." open="..opens
+                    spawn(x,z,yaw)
+                    assert(not P.collides(p.x,p.y,p.z),"fixture overlaps before toggle"..tag)
+                    assert(D.toggle(put,0,70+(hinge & 1),0)==(opens==1),"toggle state"..tag)
+                    assert(P.collides(p.x,p.y,p.z),"fixture did not embed player"..tag)
+                    -- One old save loaded with the feet already inside the new box.
+                    P.spawnAt(x,70,z)
+                    assert(p.y==70 and P.collides(p.x,p.y,p.z),"spawn lost saved position"..tag)
+                    ticks(15)
+                    local sideNow = thinX and p.x or p.z
+                    assert(not P.collides(p.x,p.y,p.z) and math.abs(sideNow-side)>.19,"still stuck"..tag)
+                    assert(low and sideNow<.701 or not low and sideNow>.299,"walked through wall"..tag)
+                    P.yaw=(yaw+180)%360
+                    ticks(18)
+                    sideNow=thinX and p.x or p.z
+                    local limit=low and F+P.WIDTH/2 or 1-F-P.WIDTH/2
+                    assert(math.abs(sideNow-limit)<.001,"door ceased to block after escape"..tag)
+                    -- A normal traversal through the free centre of the open doorway.
+                    if opens==1 then
+                        if thinX then put(0,70,1,0);put(0,71,1,0);spawn(.5,-.5,180)
+                        else put(1,70,0,0);put(1,71,0,0);spawn(-.5,.5,270) end
+                        ticks(11)
+                        assert((thinX and p.z or p.x)>1.2,"free passage blocked"..tag)
+                    end
+                end
+            end
+        end
+        return "16 toggles, 8 clear passages, save escape, solid walls and panels"
+    end
+    local ok,result = pcall(check)
+    W.get,W.meta,W.markDirty,Snd.play3d=get,meta,dirty,play
+    P.spawnAt(snapshot[1],snapshot[2],snapshot[3])
+    v.x,v.y,v.z=snapshot[4],snapshot[5],snapshot[6]
+    P.yaw,P.pitch,P.onGround,P.flying,P.sprinting,P.sneaking=snapshot[7],snapshot[8],snapshot[9],snapshot[10],snapshot[11],snapshot[12]
+    P.fallDistance,P.walkDist,P.sprintTimer,Hud.food,Hud.exhaustion=snapshot[13],snapshot[14],snapshot[15],snapshot[16],snapshot[17]
+    return "DOORESCAPECHECK: "..(ok and "PASS " or "FAIL ")..tostring(result)
 end
 
 return D

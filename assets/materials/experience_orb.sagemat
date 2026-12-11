@@ -1,0 +1,1 @@
+{"cull":"none","opacity":0.99,"blend":"alpha","filtering":"nearest","vertexShader":"assets/shaders/experience_orb.vert","fragmentShader":"assets/shaders/experience_orb.frag","textures":{"uOrbTexture":"assets/textures/experience_orb.png"},"params":{}}

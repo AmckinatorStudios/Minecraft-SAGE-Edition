@@ -1,3 +1,4 @@
+local function createState()
 -- ---------------------------------------------------------------------------
 -- anim.lua — состояние анимаций игрока по правилам Minecraft Java 1.7.10.
 --
@@ -42,6 +43,7 @@ local camYaw, prevCamYaw, camPitch, prevCamPitch = 0, 0, 0, 0
 local armPitch, prevArmPitch, armYaw, prevArmYaw = 0, 0, 0, 0
 -- Предмет
 local equipped, prevEquipped = 0, 0
+local renderStack,renderWear
 local renderId, renderSlot = 0, -1
 -- Использование
 A.use = nil   -- {id, count, max, action, onFinish}
@@ -55,7 +57,12 @@ local function wrap(a)
 end
 A.wrap = wrap
 
-function A.swingItem()
+local off={eq=0,prevEq=0,id=0,swing=0,prevSwing=0}
+function A.swingItem(hand)
+    if hand=="off" then
+        if not off.swinging or off.swing>=3 or off.swing<0 then off.swing=-1;off.swinging=true end
+        return
+    end
     -- EntityLivingBase.swingItem: новый взмах, если прошлый закончен или
     -- прошёл половину (6 / 2 тика).
     if not swinging or swingInt >= 3 or swingInt < 0 then
@@ -83,7 +90,7 @@ function A.useTicks()
     return u.max - (u.count - A.partial + 1)
 end
 
-local function tick(P, heldId, slot)
+local function tick(P, heldId, slot, stack)
     A.ticks = A.ticks + 1
     -- Взмах
     prevSwingP = swingP
@@ -122,7 +129,7 @@ local function tick(P, heldId, slot)
     prevCamYaw, prevCamPitch = camYaw, camPitch
     local f = math.min(0.1, math.sqrt(dx * dx + dz * dz))
     local f1 = math.atan(-(P.vel.y * TICK) * 0.2) * 15
-    if not P.onGround or P.flying then f = 0 end
+    if not P.onGround or P.flying or P.inWater or P.onLadder then f = 0 end
     if P.onGround then f1 = 0 end
     camYaw = camYaw + (f - camYaw) * 0.4
     camPitch = camPitch + (f1 - camPitch) * 0.8
@@ -136,12 +143,14 @@ local function tick(P, heldId, slot)
 
     -- Смена предмета (ItemRenderer.updateEquippedItem)
     prevEquipped = equipped
-    local same = (heldId == renderId and slot == renderSlot) or (heldId == 0 and renderId == 0)
-    if heldId == renderId and heldId ~= 0 then same = true; renderSlot = slot end
+    local wear=stack and (stack.wear or 0)
+    local same=heldId==renderId and (heldId==0 or
+        (stack~=nil and stack==renderStack and slot==renderSlot) or wear==renderWear)
+    if same then renderStack,renderWear,renderSlot=stack,wear,slot end
     local d = (same and 1 or 0) - equipped
     if d > 0.4 then d = 0.4 elseif d < -0.4 then d = -0.4 end
     equipped = equipped + d
-    if equipped < 0.1 then renderId, renderSlot = heldId, slot end
+    if equipped < 0.1 then renderId,renderSlot,renderStack,renderWear=heldId,slot,stack,wear end
 
     -- Использование (EntityPlayer.onUpdate): другой предмет в руке — бросить.
     local u = A.use
@@ -160,7 +169,18 @@ local function tick(P, heldId, slot)
 end
 
 -- Каждый кадр: тики по 1/20 с, затем доля тика для плавности.
-function A.update(dt, P, heldId, slot)
+function A.reset()
+    acc, A.partial, A.ticks = 0, 0, 0
+    tickX, tickY, tickZ = nil, nil, nil
+    swingInt, swinging, swingP, prevSwingP = 0, false, 0, 0
+    limbSwing, limbAmt, prevLimbAmt = 0, 0, 0
+    walked, prevWalked, camYaw, prevCamYaw, camPitch, prevCamPitch = 0, 0, 0, 0, 0, 0
+    A.use, A.sneak = nil, 0
+    A.offUse=nil
+    off={eq=0,prevEq=0,id=0,swing=0,prevSwing=0}
+end
+
+function A.prepare(P, heldId, slot)
     if not tickX then
         tickX, tickY, tickZ = P.pos.x, P.pos.y, P.pos.z
         yawUnwrapped, lastYaw = P.yaw, P.yaw
@@ -172,15 +192,65 @@ function A.update(dt, P, heldId, slot)
     -- Рыскание без скачка 359 -> 0: тело и рука догоняют по кратчайшей дуге.
     yawUnwrapped = yawUnwrapped + wrap(P.yaw - lastYaw)
     lastYaw = P.yaw
-    acc = acc + math.min(dt, 0.25)
-    while acc >= TICK do
-        acc = acc - TICK
-        tick(P, heldId or 0, slot or 0)
+end
+
+function A.startOffUse(stack,action,max,onFinish,onTick)
+    A.offUse={id=stack.id,stack=stack,action=action,max=max,count=max,onFinish=onFinish,onTick=onTick}
+end
+function A.stopOffUse()
+    local u=A.offUse
+    A.offUse=nil
+    return u
+end
+function A.tickOff(stack)
+    local id=stack and stack.id or 0
+    local wear=stack and stack.wear
+    local same=off.id==id and (not stack or stack==off.stack or wear==off.wear)
+    off.prevEq=off.eq
+    off.eq=off.eq+math.max(-.4,math.min(.4,(same and 1 or 0)-off.eq))
+    if same or off.eq<.1 then off.id,off.stack,off.wear=id,stack,wear end
+    off.prevSwing=math.max(0,off.swing)
+    if off.swinging then
+        off.swing=off.swing+1
+        if off.swing>=6 then off.swing=0;off.swinging=false end
     end
-    A.partial = acc / TICK
+    local u=A.offUse
+    if u then
+        if u.stack~=stack then A.offUse=nil
+        else
+            if u.onTick then u.onTick(u) end
+            u.count=u.count-1
+            if u.count<=0 then A.offUse=nil;if u.onFinish then u.onFinish(u) end end
+        end
+    end
+end
+function A.offPose(partial)
+    local t=partial or A.partial
+    local from,to=off.prevSwing,math.max(0,off.swing)
+    if to<from then to=to+6 end
+    return off.prevEq+(off.eq-off.prevEq)*t,off.id,(from+(to-from)*t)/6,off.stack
+end
+
+function A.simulationTick(P, heldId, slot,stack)
+    tick(P, heldId or 0, slot or 0,stack)
+end
+
+function A.present(P, dt, partial)
+    A.partial = partial
     -- Присед: к позе за ~0.1 с без рывка.
     local k = 1 - math.exp(-dt / 0.035)
     A.sneak = A.sneak + ((P.sneaking and 1 or 0) - A.sneak) * k
+end
+
+-- Standalone 20 Hz checks use the same tick/presentation functions as the game.
+function A.update(dt, P, heldId, slot)
+    A.prepare(P, heldId, slot)
+    acc = acc + math.min(dt, 0.25)
+    while acc + 1e-9 >= TICK do
+        acc = math.max(0, acc - TICK)
+        A.simulationTick(P, heldId, slot)
+    end
+    A.present(P, dt, acc / TICK)
 end
 
 -- --- Значения с долей тика --------------------------------------------------
@@ -213,7 +283,7 @@ function A.viewYaw() return yawUnwrapped end
 
 -- Покачивание камеры: путь (с долей тика), сила и наклон.
 function A.bobbing()
-    local w = walked + (walked - prevWalked) * A.partial
+    local w = lerp(prevWalked, walked, A.partial)
     return -w, lerp(prevCamYaw, camYaw, A.partial), lerp(prevCamPitch, camPitch, A.partial)
 end
 
@@ -277,3 +347,7 @@ function A.selfCheck()
 end
 
 return A
+end
+local state=createState()
+state.new=createState
+return state

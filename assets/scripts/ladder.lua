@@ -15,6 +15,7 @@ local B = require "blocks"
 local L = {}
 
 local F = 0.125
+L.THICK = F
 -- Клетка опоры для метаданных (dx, dz от лестницы).
 local SUPPORT = {[2] = {0, 1}, [3] = {0, -1}, [4] = {1, 0}, [5] = {-1, 0}}
 L.SUPPORT = SUPPORT

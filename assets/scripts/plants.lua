@@ -27,6 +27,8 @@ local B = require "blocks"
 local P = {}
 
 local check, placed, saplings, stage = {}, {}, {}, {}
+local Resident=require "resident"
+local leafJobs,saplingJobs=Resident.new(Resident.generated),Resident.new(Resident.generated)
 P.stats = {decayed = 0, grown = 0}
 
 local function key(x, y, z) return x .. "," .. y .. "," .. z end
@@ -34,6 +36,16 @@ local function unkey(k)
     local x, y, z = k:match("^(-?%d+),(-?%d+),(-?%d+)$")
     return tonumber(x), tonumber(y), tonumber(z)
 end
+local function queueLeaf(x,y,z)
+    local k=key(x,y,z)
+    if not check[k] then check[k]=true;leafJobs:set(k,x,z,true) end
+end
+local function dropLeaf(k) check[k]=nil;leafJobs:erase(k) end
+local function queueSapling(x,y,z)
+    local k=key(x,y,z)
+    if not saplings[k] then saplings[k]=true;saplingJobs:set(k,x,z,true) end
+end
+local function dropSapling(k) saplings[k]=nil;saplingJobs:erase(k) end
 local function id(name) return B.byName[name].id end
 
 local function act() return require "interact" end
@@ -60,8 +72,8 @@ function P.dropsOf(blockId, shears)
         end
         return out
     end
-    if d.name == "tallgrass" then
-        if shears then return {{blockId, 1}} end
+    if d.name == "tallgrass" or d.name == "double_grass" then
+        if shears then return {{id("tallgrass"), d.name=="double_grass" and 2 or 1}} end
         if rnd(8) == 0 then return {{id("wheat_seeds"), 1}} end
         return {}
     end
@@ -80,7 +92,7 @@ local function mark(x, y, z, r)
     for dx = -r, r do
         for dy = -r, r do
             for dz = -r, r do
-                if B.isLeaves[W.get(x + dx, y + dy, z + dz)] then check[key(x + dx, y + dy, z + dz)] = true end
+                if B.isLeaves[W.get(x + dx, y + dy, z + dz)] then queueLeaf(x+dx,y+dy,z+dz) end
             end
         end
     end
@@ -91,18 +103,18 @@ function P.onBreak(blockId, x, y, z)
     local k = key(x, y, z)
     if B.isLog[blockId] then mark(x, y, z, 4)
     elseif B.isLeaves[blockId] then
-        check[k], placed[k] = nil, nil
+        dropLeaf(k);placed[k]=nil
         mark(x, y, z, 1)
     elseif B.isSapling[blockId] then
-        saplings[k], stage[k] = nil, nil
+        dropSapling(k);stage[k]=nil
     end
 end
 
 -- Блок поставлен игроком.
 function P.onPlace(blockId, x, y, z)
     local k = key(x, y, z)
-    if B.isLeaves[blockId] then placed[k] = true; check[k] = nil
-    elseif B.isSapling[blockId] then saplings[k] = true; stage[k] = nil end
+    if B.isLeaves[blockId] then placed[k]=true;dropLeaf(k)
+    elseif B.isSapling[blockId] then queueSapling(x,y,z);stage[k]=nil end
 end
 
 -- На чём растут трава, цветы и саженцы (BlockBush.canPlaceBlockOn).
@@ -128,7 +140,7 @@ end
 local dist = {}
 function P.decayTick(x, y, z)
     local k = key(x, y, z)
-    if placed[k] or not B.isLeaves[W.get(x, y, z)] then check[k] = nil; return end
+    if placed[k] or not B.isLeaves[W.get(x, y, z)] then dropLeaf(k); return end
     local R, S = 4, 9
     local function idx(a, b, c) return (a + R) * S * S + (b + R) * S + (c + R) end
     for a = -R, R do
@@ -156,17 +168,17 @@ function P.decayTick(x, y, z)
             end
         end
     end
-    if dist[idx(0, 0, 0)] >= 0 then check[k] = nil else removeLeaves(x, y, z) end
+    if dist[idx(0, 0, 0)] >= 0 then dropLeaf(k) else removeLeaves(x, y, z) end
 end
 
 -- --- Саженцы -------------------------------------------------------------------
 
-local function growTree(x, y, z)
+local function growTree(x,y,z,seedForCheck)
     local sid = W.get(x, y, z)
     local kind = B.sapling[sid]
     if not kind then return false end
     local O = require "ores"
-    local rand = O.Random(math.random(0, 0x7FFFFFFF))
+    local rand=O.Random(seedForCheck or math.random(0,0x7FFFFFFF))
     -- Квадрат 2×2 одинаковых саженцев (func_149880_a) — для ели,
     -- тропического и тёмного дуба.
     local ox, oz, two = 0, 0, false
@@ -192,7 +204,7 @@ local function growTree(x, y, z)
     local function set(a, b, c, v)
         act().setBlock(a, b, c, v)
         local k = key(a, b, c)
-        placed[k], check[k] = nil, nil
+        placed[k]=nil;dropLeaf(k)
         placedNow[#placedNow + 1] = k
     end
     local ok = require("trees").grow(kind, rand, x + ox, y, z + oz, two, W.get, set)
@@ -212,7 +224,7 @@ local function growTree(x, y, z)
             W.setId(c[1], y, c[2], sid)
             act().setBlock(c[1], y, c[2], 0)
         end
-        saplings[k], stage[k] = nil, nil
+        dropSapling(k);stage[k]=nil
     end
     P.stats.grown = P.stats.grown + 1
     return true
@@ -231,11 +243,11 @@ P.advance = advance
 function P.saplingTick(x, y, z)
     local k = key(x, y, z)
     local sid = W.get(x, y, z)
-    if not B.isSapling[sid] then saplings[k], stage[k] = nil, nil; return end
+    if not B.isSapling[sid] then dropSapling(k);stage[k]=nil; return end
     -- canBlockStay: почва под ним и свет ≥ 8 (или открытое небо).
     if not P.soil(W.get(x, y - 1, z)) or (lightAt(x, y, z) < 8 and (W.sky(x, y, z) or 0) < 15) then
         act().setBlock(x, y, z, 0)
-        saplings[k], stage[k] = nil, nil
+        dropSapling(k);stage[k]=nil
         spill({{sid, 1}}, x, y, z)
         return
     end
@@ -262,7 +274,7 @@ P.happy = happy
 -- Костная мука по блоку (x, y, z): true — мука потрачена.
 function P.boneMeal(x, y, z)
     if not B.isSapling[W.get(x, y, z)] then return false end
-    saplings[key(x, y, z)] = true
+    queueSapling(x,y,z)
     if math.random() < 0.45 then advance(x, y, z) end
     happy(x, y, z, 0.8)
     return true
@@ -293,14 +305,14 @@ local function pick(set)
 end
 
 local function tick()
-    local n = pick(check)
+    local n = pick(leafJobs.active)
     for i = 1, n do
         local k = picked[i]
         picked[i] = nil
         local x, y, z = unkey(k)
         if W.chunk(x // 16, z // 16) then P.decayTick(x, y, z) end
     end
-    n = pick(saplings)
+    n = pick(saplingJobs.active)
     for i = 1, n do
         local k = picked[i]
         picked[i] = nil
@@ -330,7 +342,14 @@ function P.save() return {check = keys(check), placed = keys(placed), saplings =
 
 function P.load(t)
     t = type(t) == "table" and t or {}
-    check, placed, saplings, stage = set(t.check), set(t.placed), set(t.saplings), set(t.stage)
+    leafJobs:clear();saplingJobs:clear()
+    check,placed,saplings,stage={},set(t.placed),{},set(t.stage)
+    for _,k in ipairs(t.check or {}) do
+        if type(k)=="string" then local x,y,z=unkey(k);if x then queueLeaf(x,y,z) end end
+    end
+    for _,k in ipairs(t.saplings or {}) do
+        if type(k)=="string" then local x,y,z=unkey(k);if x then queueSapling(x,y,z) end end
+    end
 end
 
 -- Самопроверка (--gencheck, строка PLANTCHECK): деревья всех пород,
@@ -356,7 +375,8 @@ function P.selfCheck()
         Act.setBlock(x, y, z, id(kind .. "_sapling"))
         P.onPlace(id(kind .. "_sapling"), x, y, z)
         local grew = false
-        for _ = 1, 20 do if growTree(x, y, z) then grew = true; break end end
+        -- This decay scenario removes one straight stem, not a branchy big oak.
+        for attempt=1,20 do if growTree(x,y,z,i==1 and 1 or i*997+attempt) then grew=true;break end end
         local trunk = B.isLog[W.get(x, y, z)] == true
         notes[#notes + 1] = kind .. "=" .. tostring(grew and trunk)
         ok = ok and grew and trunk
@@ -366,9 +386,9 @@ function P.selfCheck()
     local y = plot(x, z)
     local dark = id("dark_oak_sapling")
     Act.setBlock(x, y, z, dark)
-    local single = not growTree(x, y, z) and W.get(x, y, z) == dark
+    local single = not growTree(x,y,z,1) and W.get(x, y, z) == dark
     for _, d in ipairs({{1, 0}, {0, 1}, {1, 1}}) do Act.setBlock(x + d[1], y, z + d[2], dark) end
-    local quad = growTree(x + 1, y, z + 1) and B.isLog[W.get(x, y, z)] == true
+    local quad = growTree(x+1,y,z+1,1) and B.isLog[W.get(x, y, z)] == true
     notes[#notes + 1] = "тёмный_одиночка=" .. tostring(single) .. " тёмный_2×2=" .. tostring(quad)
     ok = ok and single and quad
     -- Вырубка: дуб без ствола — вся крона опадает, понемногу.

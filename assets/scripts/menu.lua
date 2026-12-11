@@ -21,6 +21,7 @@ local U = require "ui"
 local Gui = require "gui"
 local Worlds = require "worlds"
 local Pano = require "panorama"
+local Multiplayer = require "multiplayermenu"
 
 local Menu = {}
 local S = Gui.S
@@ -32,7 +33,7 @@ Menu.screen = nil
 Menu.onOpenWorld = nil    -- function(world) — из game.lua
 Menu.onQuitToTitle = nil
 Menu.onResume = nil
-Menu.options = {fov = 70, render = 6, master = 1, music = 1, sensitivity = 0.5, gamma = 0, fancy = true}
+Menu.options = {fov = 70, render = 6, master = 1, music = 1, sensitivity = 0.5, gamma = 0, fancy = true, guiScale = 0, viewBobbing = true}
 
 -- Категории звука Minecraft 1.7.10 (SoundCategory) в порядке экрана
 -- «Music & Sounds» (GuiScreenOptionsSounds): шина движка и подпись.
@@ -152,6 +153,9 @@ local function buildTitle()
     s.splashText = SPLASHES[math.random(#SPLASHES)]
     sp.text = s.splashText
     local single = s.button("Singleplayer", function() Menu.go("select") end)
+    local multi = s.button("Мультиплеер", function()
+        Menu.go("multiplayer")
+    end)
     local options = s.button("Options...", function() Menu.optionsBack = "title"; Menu.go("options") end)
     local quit = s.button("Quit Game", function() game.Quit() end)
     local version = Gui.label(s.root, "SAGE Craft " .. (Menu.version or "0.1.0"), "left")
@@ -163,12 +167,13 @@ local function buildTitle()
         Gui.place(logo, W / 2 - 137, 30, 274, 274 * 166 / 1003)
         local j = math.floor(H / 4) + 48
         single.place(W / 2 - 100, j, 200)
+        multi.place(W / 2 - 100, j + 24, 200)
         -- Ряд Options/Quit — на 12 ниже следующей строки кнопок (у оригинала
         -- между ними ещё Multiplayer и Realms — их в игре нет).
-        options.place(W / 2 - 100, j + 24 + 12, 98)
-        quit.place(W / 2 + 2, j + 24 + 12, 98)
-        version.place(2, H - 10, 300)
-        copy.place(W - 2, H - 10, 400)
+        options.place(W / 2 - 100, j + 48 + 12, 98)
+        quit.place(W / 2 + 2, j + 48 + 12, 98)
+        version.place(2, H - (W < 400 and 20 or 10), W - 4)
+        copy.place(W - 2, H - 10, W - 4)
     end
     function s.tick()
         -- Надпись: (1.8 − |sin(мс % 1000 / 1000 · 2π)| · 0.1) · 100 / (ширина + 32),
@@ -179,7 +184,8 @@ local function buildTitle()
         -- Размер — масштаб текста: 2 — обычные 8 пикселей интерфейса (масштаб
         -- надписи движка по умолчанию), надпись крупнее в f раз (glScalef).
         sp.size = 16 * f
-        Gui.place(sp, W / 2 + 90 - 150, 70 - 20, 300, 40)
+        local x = math.min(W - 66, W / 2 + 90)
+        Gui.place(sp, x - 150, 70 - 20, 300, 40)
     end
     return s
 end
@@ -210,7 +216,7 @@ end
 local function buildSelect()
     local s = newScreen("select", 70)
     local back = Gui.dirt(s.root, 0x20 / 255)
-    local clip = ui.group{parent = s.root, name = "World List", clip = true}
+    local clip = ui.container{parent = s.root, name = "World List", clip = true}
     local bandTop, bandBottom = Gui.dirt(s.root), Gui.dirt(s.root)
     local shadeTop = Gui.rect(s.root, Vec4(0, 0, 0, 1), Vec4(0, 0, 0, 0))
     local shadeBottom = Gui.rect(s.root, Vec4(0, 0, 0, 0), Vec4(0, 0, 0, 1))
@@ -218,6 +224,7 @@ local function buildSelect()
     local thumb = Gui.rect(s.root, Gui.DARK)
     local thumbHi = Gui.rect(s.root, Vec4(0xC0 / 255, 0xC0 / 255, 0xC0 / 255, 1))
     local title = Gui.label(s.root, "Select World", "center")
+    function s.error(message) title.set(message or "Select World") end
     local play = s.button("Play Selected World", function() Menu.play() end)
     local create = s.button("Create New World", function() Menu.go("create") end)
     local rename = s.button("Rename", function() Menu.go("rename") end)
@@ -231,7 +238,7 @@ local function buildSelect()
     local function rowFor(i)
         local r = s.rows[i]
         if r then return r end
-        local o = ui.group{parent = clip, name = "World Row " .. i, w = 220, h = SLOT}
+        local o = ui.container{parent = clip, name = "World Row " .. i, w = 220, h = SLOT}
         r = {el = o}
         r.box = Gui.rect(o, Gui.DARK)
         r.inner = Gui.rect(o, Vec4(0, 0, 0, 1))
@@ -245,6 +252,7 @@ local function buildSelect()
 
     function s.onOpen()
         s.worlds = Worlds.list()
+        s.error(nil)
         s.selected = nil
         s.scroll = 0
         for i, r in ipairs(s.rows) do U.show(r.el, false) end
@@ -338,10 +346,18 @@ end
 
 function Menu.play()
     local w = Menu.selectedWorld()
-    if w and Menu.onOpenWorld then Menu.onOpenWorld(w) end
+    if w and Menu.onOpenWorld then
+        if w.broken then s.error("Damaged world. Save kept."); return end
+        local ok,err=Menu.onOpenWorld(w)
+        if ok==false then s.error(err) end
+    end
 end
 
 -- --- Создание, переименование, удаление ------------------------------------
+
+local function herobrineLabel(enabled)
+    return "Herobrine: " .. (enabled and "ON" or "OFF")
+end
 
 local function buildCreate()
     local s = newScreen("create", 70)
@@ -355,13 +371,21 @@ local function buildCreate()
     local mode = s.button("Game Mode: Survival", function() end)
     local desc1 = Gui.label(s.root, "Search for resources, crafting, gain", "left", Gui.GRAY)
     local desc2 = Gui.label(s.root, "levels, health and hunger", "left", Gui.GRAY)
+    local useHerobrine = false
+    local herobrine
+    herobrine = s.button(herobrineLabel(useHerobrine), function()
+        useHerobrine = not useHerobrine
+        herobrine.set(herobrineLabel(useHerobrine))
+    end)
     local create = s.button("Create New World", function()
         local name = field.text():gsub("^%s+", ""):gsub("%s+$", "")
-        if name ~= "" and Menu.onOpenWorld then Menu.onOpenWorld(Worlds.create(name)) end
+        if name ~= "" and Menu.onOpenWorld then Menu.onOpenWorld(Worlds.create(name, useHerobrine)) end
     end)
     local cancel = s.button("Cancel", function() Menu.go("select") end)
     s.confirm = function() create.onClick() end
     function s.onOpen()
+        useHerobrine = false
+        herobrine.set(herobrineLabel(useHerobrine))
         field.el.text = "New World"
         field.focus()
     end
@@ -374,6 +398,7 @@ local function buildCreate()
         mode.place(W / 2 - 75, 115, 150)
         desc1.place(W / 2 - 100, 137, 300)
         desc2.place(W / 2 - 100, 149, 300)
+        herobrine.place(W / 2 - 100, 169, 200)
         create.place(W / 2 - 155, H - 28, 150)
         cancel.place(W / 2 + 5, H - 28, 150)
     end
@@ -454,6 +479,24 @@ function Menu.loadOptions()
     end
 end
 
+local reservedSwap={W=true,A=true,S=true,D=true,E=true,Q=true,K=true,T=true,UP=true,DOWN=true,LEFT=true,RIGHT=true,
+    SPACE=true,ESCAPE=true,ENTER=true,KP_ENTER=true,F1=true,F2=true,F3=true,F5=true,F11=true}
+function Menu.validOffHandKey(k)
+    return type(k)=="string" and not reservedSwap[k] and not k:match("^%d$") and
+        (k:match("^[A-Z]$") or k:match("^F%d+$") and tonumber(k:sub(2))<=25 and tonumber(k:sub(2))>=1
+         or k=="INSERT" or k=="HOME" or k=="END" or k=="PAGE_UP" or k=="PAGE_DOWN" or k=="DELETE" or k=="TAB")
+end
+function Menu.offHandKey()
+    local k=Menu.options.offHandKey
+    return Menu.validOffHandKey(k) and k or "F"
+end
+
+local scaleNames = {[0] = "Auto", "Small", "Normal", "Large"}
+function Menu.guiScale()
+    local n = Menu.options.guiScale
+    return type(n) == "number" and scaleNames[n] and n or 0
+end
+
 local function buildOptions()
     local s = newScreen("options", 72)
     backdrop(s)
@@ -465,7 +508,7 @@ local function buildOptions()
             local f = math.floor(30 + v * 80 + 0.5)
             return "FOV: " .. (f == 70 and "Normal" or (f == 110 and "Quake Pro" or tostring(f)))
         end, function(v) o.fov = math.floor(30 + v * 80 + 0.5); apply() end),
-        Gui.slider(s.root, (o.render - 2) / 14, function(v)
+        Gui.slider(s.root, (require("chunks").clampRadius(o.render) - 2) / 14, function(v)
             return "Render Distance: " .. math.floor(2 + v * 14 + 0.5) .. " chunks"
         end, function(v) o.render = math.floor(2 + v * 14 + 0.5); apply() end),
         Gui.slider(s.root, o.sensitivity, function(v)
@@ -507,7 +550,18 @@ local function buildOptions()
     end)
     local skinsFolder = s.button("Open Skins Folder", function() Avatar.openSkinsFolder() end)
     s.skin = skin
+    local scale, scaleText
+    local capturing=false
+    local function keyLabel() return "Swap Hands: "..Menu.offHandKey() end
+    local keyBtn=s.button(keyLabel(),function() capturing=true; s.keyBtn.set("Press a key...") end)
+    s.keyBtn=keyBtn
+    local keyReset=s.button("Reset Swap Key",function()
+        Menu.options.offHandKey="F";keyBtn.set(keyLabel());apply();saveOptions()
+    end)
     function s.onOpen()
+        capturing=false
+        keyBtn.set(keyLabel())
+        if scale then scale.set(scaleText()) end
         full.set(fullText())   -- F11 мог переключить режим, пока окно было закрыто
         Avatar.prepareSkins()
         skin.set(skinText())
@@ -523,6 +577,20 @@ local function buildOptions()
     end)
     -- Music & Sounds… (GuiOptions → GuiScreenOptionsSounds): все категории.
     local soundsBtn = s.button("Music & Sounds...", function() saveOptions(); Menu.go("sounds") end)
+    scaleText = function() return "GUI Scale: " .. scaleNames[Menu.guiScale()] end
+    scale = s.button(scaleText(), function()
+        o.guiScale = (Menu.guiScale() + 1) % 4
+        scale.set(scaleText())
+        apply()
+        saveOptions()
+    end)
+    local function bobText() return "View Bobbing: " .. (o.viewBobbing == false and "OFF" or "ON") end
+    local bob
+    bob = s.button(bobText(), function()
+        o.viewBobbing = o.viewBobbing == false
+        bob.set(bobText())
+        saveOptions()
+    end)
     local done = s.button("Done", function()
         saveOptions()
         Menu.go(Menu.optionsBack or "title")
@@ -546,9 +614,33 @@ local function buildOptions()
         soundsBtn.place(W / 2 - 155 + (k % 2) * 160, H / 6 - 12 + 24 * (k // 2), 150)
         k = k + 1
         invert.place(W / 2 - 155 + (k % 2) * 160, H / 6 - 12 + 24 * (k // 2), 150)
-        done.place(W / 2 - 100, H / 6 + 168, 200)
+        k = k + 1
+        scale.place(W / 2 - 155 + (k % 2) * 160, H / 6 - 12 + 24 * (k // 2), 150)
+        k = k + 1
+        bob.place(W / 2 - 155 + (k % 2) * 160, H / 6 - 12 + 24 * (k // 2), 150)
+        k=k+1
+        keyBtn.place(W / 2 - 155 + (k % 2) * 160, H / 6 - 12 + 24 * (k // 2), 150)
+        keyReset.place(W / 2 - 155 + ((k+1) % 2) * 160, H / 6 - 12 + 24 * ((k+1) // 2), 150)
+        done.place(W / 2 - 100, H - 30, 200)
     end
-    function s.tick() for _, sl in ipairs(sliders) do sl.update() end end
+    function s.tick()
+        if capturing then
+            local key=input.AnyPressedSource and input.AnyPressedSource()
+            if not key and not input.AnyPressedSource then
+                for i=65,90 do local k=string.char(i);if Input.is_key_pressed(k) then key=k;break end end
+            end
+            if WasActionPressed("Pause") or key=="ESCAPE" then
+                capturing=false;keyBtn.set(keyLabel())
+            elseif key and not key:match("^MOUSE") then
+                if Menu.validOffHandKey(key) then
+                    Menu.options.offHandKey=key
+                    capturing=false;keyBtn.set(keyLabel());apply();saveOptions()
+                else keyBtn.set("Key unavailable. Try again") end
+            end
+            return true
+        end
+        for _, sl in ipairs(sliders) do sl.update() end
+    end
     return s
 end
 
@@ -596,17 +688,43 @@ local function buildPause()
     local s = newScreen("pause", 70)
     backdrop(s)
     local title = Gui.label(s.root, "Game menu", "center")
+    function s.error(text) title.set(text or "Game menu") end
     local back = s.button("Back to Game", function() Menu.resume() end)
     local options = s.button("Options...", function() Menu.optionsBack = "pause"; Menu.go("options") end)
+    local herobrine
+    herobrine = s.button(herobrineLabel(false), function()
+        local H = require "herobrine"
+        H.setEnabled(not H.enabled())
+        herobrine.set(herobrineLabel(H.enabled()))
+        if not LaunchFlag("nosave") and not require("save").write() then
+            s.error("Could not save Herobrine setting")
+        else
+            s.error()
+        end
+    end)
+    local lan=s.button("Открыть мир для сети",function()
+        if require("coop").state=="host" then Menu.go("lanShare");return end
+        local ok,msg=Menu.onOpenLan()
+        if ok then Menu.go("lanShare") else s.error(msg) end
+    end)
     local quit = s.button("Save and Quit to Title", function()
         if Menu.onQuitToTitle then Menu.onQuitToTitle() end
     end)
+    function s.onOpen()
+        s.error()
+        herobrine.set(herobrineLabel(require("herobrine").enabled()))
+        lan.enable(not require("coop").guest())
+        lan.set(require("coop").state=="host" and "Код подключения" or "Открыть мир для сети")
+        herobrine.enable(not require("save").guest)
+    end
     function s.layout(W, H)
         s.layoutBack(W, H)
         title.place(W / 2, 40)
         back.place(W / 2 - 100, H / 4 + 24 - 16, 200)
+        lan.place(W / 2 - 100, H / 4 + 72 - 16, 200)
         options.place(W / 2 - 100, H / 4 + 96 - 16, 200)
-        quit.place(W / 2 - 100, H / 4 + 120 - 16, 200)
+        herobrine.place(W / 2 - 100, H / 4 + 120 - 16, 200)
+        quit.place(W / 2 - 100, H / 4 + 144 - 16, 200)
     end
     return s
 end
@@ -619,6 +737,7 @@ local function buildWorking(name, titleText)
     local msg = Gui.label(s.root, "", "center")
     local bar = Gui.rect(s.root, Gui.DARK)
     local fill = Gui.rect(s.root, Vec4(0.5, 1, 0.5, 1))
+    bar.el.order, fill.el.order = 1, 2
     s.progress = nil
     function s.set(text, progress) msg.set(text or ""); s.progress = progress end
     function s.layout(W, H)
@@ -629,10 +748,12 @@ local function buildWorking(name, titleText)
     end
     function s.tick()
         local p = s.progress
-        U.show(bar.el, p ~= nil); U.show(fill.el, p ~= nil)
+        local width = p and math.floor(math.max(0, math.min(100, p * 100))) or 0
+        U.show(bar.el, p ~= nil); U.show(fill.el, width > 0)
         if p and s.W then
-            bar.place(s.W / 2 - 50, s.H / 2 + 16, 100, 2)
-            fill.place(s.W / 2 - 50, s.H / 2 + 16, math.max(0, math.min(100, p * 100)), 2)
+            local x, y = math.floor(s.W / 2) - 50, math.floor(s.H / 2) + 16
+            bar.place(x, y, 100, 2)
+            if width > 0 then fill.place(x, y, width, 2) end
         end
     end
     return s
@@ -645,6 +766,7 @@ function Menu.init(opts)
     Menu.loadOptions()
     buildTitle()
     buildSelect()
+    Multiplayer.build(Menu,newScreen,backdrop)
     buildCreate()
     buildRename()
     buildDelete()
@@ -673,16 +795,22 @@ function Menu.saving()
 end
 
 -- Пауза (Esc в игре).
+function Menu.saveFailed()
+    Menu.open()
+    screens.pause.error("Save failed. World still open.")
+end
+
 function Menu.open()
     Menu.phase = "game"
     SetMouseCaptured(false)
     Menu.go("pause")
+    if Menu.onPause then Menu.onPause(true) end
 end
 
 function Menu.resume()
     Menu.go(nil)
     SetMouseCaptured(true)
-    input.ReleaseAll()
+    if input.DiscardUiInput then input.DiscardUiInput() else input.ReleaseAll() end
     if Menu.onResume then Menu.onResume() end
 end
 
@@ -692,7 +820,7 @@ function Menu.enterGame()
     Pano.show(false)
     Menu.go(nil)
     SetMouseCaptured(true)
-    input.ReleaseAll()
+    if input.DiscardUiInput then input.DiscardUiInput() else input.ReleaseAll() end
 end
 
 -- Догасает ли ещё экран (после входа в мир — экран загрузки).
@@ -722,7 +850,7 @@ function Menu.update(dt)
         lastW, lastH = W, H
         if s.layout then s.layout(W, H) end
     end
-    if s.tick then s.tick(dt) end
+    if s.tick and s.tick(dt) then return end
     -- Кнопки — после tick (он включает и выключает их).
     if not fadeIn then
         for _, b in ipairs(s.buttons) do
@@ -730,9 +858,10 @@ function Menu.update(dt)
         end
     end
     -- Enter — главное действие экрана, Esc — назад (как у оригинала).
-    if WasActionPressed("MenuConfirm") and s.confirm then s.confirm() end
+    if WasActionPressed("MenuConfirm") and s.confirm then s.confirm(); return end
     if WasActionPressed("Pause") then
-        if s.name == "pause" then Menu.resume()
+        if s.back then s.back()
+        elseif s.name == "pause" then Menu.resume()
         elseif s.name == "options" then Menu.go(Menu.optionsBack or "title")
         elseif s.name == "sounds" then saveOptions(); Menu.go("options")
         elseif s.name == "select" then Menu.go("title")

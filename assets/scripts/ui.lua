@@ -17,8 +17,8 @@ local U = {}
 -- пикселям, как у FontRenderer); порядок символов — ascii.chars рядом.
 -- Движок держит шрифт-картинку на её пиксельной сетке: строка 16 становится
 -- 18 (9 пикселей шрифта × 2), символ — ровно 8 × 2.
-U.FONT = "assets/fonts/ascii.png"
-U.WIN = 3
+U.FONT = "assets/fonts/minecraft.ttf"
+U.WIN = 2
 U.HUD = 2
 
 U.TEXT = Vec4(0.97, 0.97, 0.95, 1)
@@ -31,7 +31,7 @@ end
 
 -- Невидимый элемент-место (держит детей, двигается целиком).
 function U.base(parent, name, anchor, x, y, w, h)
-    return ui.group{parent = parent, name = name, anchor = anchor or "center", x = x, y = y, w = w, h = h}
+    return ui.container{parent = parent, name = name, anchor = anchor or "center", x = x, y = y, w = w, h = h}
 end
 
 -- Картинка из листа: кусок piece картинки path (описание — path.sagesheet).
@@ -119,8 +119,9 @@ function U.setSlot(s, stack)
     -- Компас и часы — кадр по стрелке (needle.lua), меняется сам.
     local frame = id ~= 0 and require("needle").frame(id) or nil
     local key = id * 1000 + n + wear * 1000000 + (frame or 0) * 1e12
-    if s.shown == key then return end
-    s.shown = key
+    local holiday = A.festiveIcon(id)
+    if s.shown == key and s.holiday == holiday then return end
+    s.shown, s.holiday = key, holiday
     -- Износ: у предмета uses — сколько раз он служит; maxDamage оригинала на
     -- единицу меньше (ломается, когда урон его превысил).
     local d = id ~= 0 and require("blocks").byId[id]

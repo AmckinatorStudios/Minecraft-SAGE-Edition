@@ -19,7 +19,16 @@
 -- ---------------------------------------------------------------------------
 local B = require "blocks"
 
+local S = require "blockshape"
+local W = require "world"
 local Bo = {}
+local Pane = require "pane"
+local Fence = require "fence"
+function Bo.paneMask(x,y,z) return Pane.mask(x,y,z) end
+function Bo.isCompound(id) return B.drawKind[id]==12 or B.drawKind[id]==14 or Fence.isWoodwork(id) end
+function Bo.mask(id, meta, x,y,z)
+    return S.mask(id,meta,x,y,z,W.get,W.meta)
+end
 
 local FULL = {0, 0, 0, 1, 1, 1}
 local NONE = {}
@@ -38,7 +47,7 @@ local function shape(name, s) SHAPES[B.byName[name].id] = s end
 for _, n in ipairs({"rose", "dandelion"}) do
     shape(n, {selected = function() return bush(0.2) end, collision = function() return NONE end})
 end
-for _, n in ipairs({"tallgrass", "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling",
+for _, n in ipairs({"tallgrass", "double_grass", "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling",
                     "acacia_sapling", "dark_oak_sapling"}) do
     shape(n, {selected = function() return bush(0.4, 0.8) end, collision = function() return NONE end})
 end
@@ -81,6 +90,13 @@ shape("trapdoor", {
 -- Грядка (BlockFarmland): выбор и вид — 15/16 высоты, столкновение — полный
 -- куб (getCollisionBoundingBoxFromPool 1.7.10 — x..x+1, y..y+1).
 local FARM = {0, 0, 0, 1, 15 / 16, 1}
+-- Grass paths share the lowered mesh, but their collision is lowered too.
+local PATH_BOX = {FARM}
+shape("grass_path", {
+    selected = function() return FARM end,
+    collision = function() return PATH_BOX end,
+    render = function() return FARM end,
+})
 shape("farmland", {
     selected = function() return FARM end,
     collision = function() return {FULL} end,
@@ -117,11 +133,17 @@ shape("torch", {
     collision = function() return NONE end,
 })
 
+local Snow = require "snowblock"
+shape("snow_layer", {selected=Snow.box, collision=Snow.collision})
+
 local function kind(id) return B.drawKind[id] end
 
 -- Коробка выбора; nil — блок не выбирается (воздух, жидкость).
 function Bo.selected(id, meta, x, y, z)
     if id == 0 or kind(id) == 4 then return nil end
+    if kind(id)==12 then return S.boxes(Bo.mask(id,meta,x,y,z))[1] end
+    if kind(id)==14 then return Pane.shape(Pane.mask(x,y,z)).boxes[1] end
+    if Fence.isWoodwork(id) then return Fence.layout(id,meta,x,y,z).boxes[1] end
     local s = SHAPES[id]
     if s and s.selected then return s.selected(meta or 0, x, y, z) end
     return FULL
@@ -130,10 +152,20 @@ end
 -- Коробки столкновения (список; пустой — сквозь блок проходят).
 function Bo.collision(id, meta, x, y, z)
     if id == 0 then return NONE end
+    if kind(id)==12 then return S.boxes(Bo.mask(id,meta,x,y,z)) end
+    if kind(id)==14 then return Pane.shape(Pane.mask(x,y,z)).boxes end
+    if Fence.isWoodwork(id) then return Fence.collision(id,meta,x,y,z) end
     local s = SHAPES[id]
     if s and s.collision then return s.collision(meta or 0, x, y, z) end
     if not B.solid[id] then return NONE end
     return {FULL}
+end
+
+function Bo.pickBoxes(id,meta,x,y,z)
+    if Fence.isWoodwork(id) then return Fence.layout(id,meta,x,y,z).boxes end
+    if Bo.isCompound(id) then return Bo.collision(id,meta,x,y,z) end
+    local b=Bo.selected(id,meta,x,y,z)
+    return b and {b} or NONE
 end
 
 -- Границы геометрии: трещины, частицы удара. У растений и факела — их коробка
@@ -146,7 +178,7 @@ end
 
 -- Полный куб столкновения без особой формы — быстрый путь физики.
 function Bo.isFullCollision(id)
-    return B.solid[id] and not SHAPES[id]
+    return not Bo.isCompound(id) and B.solid[id] and not SHAPES[id]
 end
 
 -- Пересекает ли коробка {x0, y0, z0, x1, y1, z1} (мировая) столкновения блока

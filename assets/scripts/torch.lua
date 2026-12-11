@@ -26,15 +26,24 @@ local SUPPORT = {[1] = {-1, 0, 0}, [2] = {1, 0, 0}, [3] = {0, 0, -1}, [4] = {0, 
 T.SUPPORT = SUPPORT
 
 -- Держит ли блок id факел этой стороной.
-local function holds(id, floor)
-    if B.opaque[id] then return true end
-    return floor and B.byId[id] and B.byId[id].name == "glass" or false
+local supportFace = {[1]=5,[2]=4,[3]=3,[4]=2,[5]=1}
+
+function T.maySupport(id)
+    local d=B.byId[id]
+    return B.opaque[id] or B.drawKind[id]==12 or d and d.fixtureFaces~=nil and d.fixtureFaces~=0
 end
 
 -- Держится ли факел (x, y, z) с ориентацией meta.
 function T.supported(x, y, z, meta)
     local s = SUPPORT[meta] or SUPPORT[5]
-    return holds(W.get(x + s[1], y + s[2], z + s[3]), meta == 5 or SUPPORT[meta] == nil)
+    local xx,yy,zz=x+s[1],y+s[2],z+s[3]
+    local id=W.get(xx,yy,zz)
+    local floor=meta==5 or SUPPORT[meta]==nil
+    if B.drawKind[id]==12 then
+        local m=require("bounds").mask(id,W.meta(xx,yy,zz),xx,yy,zz)
+        return m==255 or floor and (m&240)==240
+    end
+    return B.supportsFixture(id,supportFace[meta] or 1)
 end
 
 -- BlockTorch.onBlockPlaced по грани n клика (нормаль от блока к факелу);
@@ -73,8 +82,8 @@ function T.checkAround(x, y, z)
         if W.get(tx, ty, tz) == torchId() then
             local m = W.meta(tx, ty, tz)
             if m == 0 then m = 5 end
-            if m == meta and not T.supported(tx, ty, tz, m) then
-                require("interact").setBlock(tx, ty, tz, 0)
+            if m == meta and not T.supported(tx, ty, tz, m)
+                and require("interact").setBlock(tx, ty, tz, 0) then
                 require("drops").spawn(torchId(), 1, tx + 0.5, ty + 0.5, tz + 0.5)
             end
         end

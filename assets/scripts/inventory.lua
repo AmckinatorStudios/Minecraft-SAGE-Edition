@@ -13,12 +13,15 @@
 -- ---------------------------------------------------------------------------
 local B = require "blocks"
 local U = require "ui"
+local L = require "hudlayout"
 local W = require "world"
 local R = require "crafting"
+local Tooltip = require "itemtooltip"
 
 local Inv = {}
 
 Inv.SIZE = 36
+Inv.OFFHAND = 41
 Inv.ARMOR = 37                 -- 37..40 — снаряжение
 Inv.slots = {}
 Inv.selected = 1
@@ -30,6 +33,7 @@ Inv.gridSize = 2
 local hotbar = {}              -- ячейки панели
 local regions = {}             -- всё, во что попадает мышь на экране рюкзака
 local hudRoot, screenRoot, heldSlot, titleLabel, selFrame
+local drag, lastClick
 
 local function stackMax(id) return B.maxStack(id) end
 
@@ -41,18 +45,19 @@ local function newStack(id, n)
 end
 
 -- Положить n штук id; вернёт, сколько не поместилось.
-function Inv.add(id, n)
+function Inv.add(id, n, wear)
     local max = stackMax(id)
     for pass = 1, 2 do
         for i = 1, Inv.SIZE do
             local s = Inv.slots[i]
-            if pass == 1 and s and s.id == id and s.n < max then
+            if pass == 1 and s and s.id == id and s.wear == wear and s.n < max then
                 local k = math.min(n, max - s.n)
                 s.n = s.n + k
                 n = n - k
             elseif pass == 2 and not s then
                 local k = math.min(n, max)
                 Inv.slots[i] = newStack(id, k)
+                if wear ~= nil then Inv.slots[i].wear = wear end
                 n = n - k
             end
             if n == 0 then return 0 end
@@ -85,41 +90,63 @@ function Inv.take(id, n)
     return n == 0
 end
 
-function Inv.current() return Inv.slots[Inv.selected] end
+function Inv.handIndex(hand) return hand=="off" and Inv.OFFHAND or Inv.selected end
+function Inv.current(hand) return Inv.slots[Inv.handIndex(hand)] end
+function Inv.setHand(hand,stack) Inv.slots[Inv.handIndex(hand)]=stack end
+function Inv.swapOffhand()
+    if require("coop").guest() then require("coop").command("swap",{});return end
+    local i=Inv.selected
+    Inv.slots[i],Inv.slots[Inv.OFFHAND]=Inv.slots[Inv.OFFHAND],Inv.slots[i]
+end
 
 -- Израсходовать одну штуку из выбранной ячейки (поставили блок).
-function Inv.useOne()
-    local s = Inv.slots[Inv.selected]
+function Inv.useOne(hand)
+    local i=Inv.handIndex(hand)
+    local s = Inv.slots[i]
     if not s then return end
     s.n = s.n - 1
-    if s.n <= 0 then Inv.slots[Inv.selected] = nil end
+    if s.n <= 0 then Inv.slots[i] = nil end
 end
 
 -- Износ инструмента в руке; сломался — исчезает.
-function Inv.wearTool()
-    local s = Inv.slots[Inv.selected]
+function Inv.wearTool(hand)
+    local i=Inv.handIndex(hand)
+    local s = Inv.slots[i]
     if not s or not s.wear then return end
     s.wear = s.wear + 1
-    if s.wear >= B.byId[s.id].uses then Inv.slots[Inv.selected] = nil end
+    if s.wear >= B.byId[s.id].uses then Inv.slots[i] = nil end
 end
 
 function Inv.select(i) Inv.selected = i end
 
-function Inv.init(saved)
-    Inv.slots = {}
+function Inv.decode(saved)
+    local slots={}
     if saved then
         for i, s in pairs(saved) do
             local idx = tonumber(i)
-            if idx and s.id and B.byId[s.id] then Inv.slots[idx] = {id = s.id, n = s.n, wear = s.wear} end
+            if idx and math.type(idx)=="integer" and idx>=1 and idx<=Inv.OFFHAND
+                and type(s)=="table" and B.byId[s.id] and not B.mixed[s.id]
+                and math.type(s.n)=="integer" and s.n>0 then
+                local stack=newStack(s.id,math.min(s.n,stackMax(s.id)))
+                if stack.wear and math.type(s.wear)=="integer" then
+                    stack.wear=math.max(0,math.min(s.wear,B.byId[s.id].uses-1))
+                elseif B.byId[s.id].name=="filled_map" then stack.wear=s.wear end
+                slots[idx]=stack
+            end
         end
     end
+    return slots
+end
+
+function Inv.init(saved)
+    Inv.slots=Inv.decode(saved)
     Inv.buildHud()
     Inv.buildScreen()
 end
 
 function Inv.serialize()
     local out = {}
-    for i = 1, Inv.SIZE + 4 do
+    for i = 1, Inv.OFFHAND do
         local s = Inv.slots[i]
         if s then out[tostring(i)] = {id = s.id, n = s.n, wear = s.wear} end
     end
@@ -149,8 +176,8 @@ end
 
 local function giveBack(stack)
     if not stack then return end
-    local left = Inv.add(stack.id, stack.n)
-    if left > 0 then require("drops").spawnAtPlayer(stack.id, left) end
+    local left = Inv.add(stack.id, stack.n, stack.wear)
+    if left > 0 then require("drops").spawnAtPlayer(stack.id, left, stack.wear) end
 end
 
 -- --- Экран -----------------------------------------------------------------
@@ -162,7 +189,7 @@ end
 -- (98,18 / 154,28) клали предметы между клетками.
 local LAYOUT = {
     -- preview — кадр персонажа (avatar.lua: ноги в 51,75, 30 пикселей на блок).
-    inventory = {armor = {8, 8}, craft = {88, 26}, result = {144, 36}, preview = {21, 5, 60, 80}},
+    inventory = {armor = {8, 8}, craft = {98, 18}, result = {154, 28}, offhand = {77, 62}, preview = {21, 5, 60, 80}},
     table = {craft = {30, 17}, result = {124, 35}},
     -- Печь (1.7): вход, топливо, результат; огонь и стрелка — куски справа
     -- той же картинки, ложатся на свои места окна по мере горения и плавки.
@@ -192,6 +219,7 @@ function Inv.checkLayout()
         probe(img, L.result[1], L.result[2])
         for c = 0, 8 do probe(img, 8 + c * 18, LAYOUT.rows); probe(img, 8 + c * 18, LAYOUT.hotbar) end
         if L.armor then for i = 0, 3 do probe(img, L.armor[1], L.armor[2] + i * 18) end end
+        if L.offhand then probe(img, L.offhand[1], L.offhand[2]) end
     end
     return miss
 end
@@ -200,18 +228,21 @@ function Inv.setHudVisible(on)
     if hudRoot then U.show(hudRoot, on) end
 end
 
+local offHud,offHudPanel
 function Inv.buildHud()
-    hudRoot = U.screen("Hotbar", 5)
-    local S = U.HUD
-    Inv.rowY = 0
-    U.sprite(hudRoot, "Hotbar Back", "bottom", 0, 0, 182 * S, 22 * S, "assets/ui/widgets.png", "hotbar")
-    for i = 1, 9 do
-        local x = (-91 + 3 + (i - 1) * 20 + 8) * S
-        hotbar[i] = U.slot(hudRoot, "Hotbar " .. i, "bottom", x, 3 * S, 16 * S)
+    hudRoot = U.screen("Hotbar",5)
+    local panel=L.group(hudRoot,"Bottom hotbar")
+    L.sprite(panel,"Hotbar Back",L.BAR_X,L.BAR_TOP,L.BAR_W,L.BAR_H,"assets/ui/widgets.png","hotbar")
+    for i=1,9 do
+        hotbar[i]=L.slot(panel,"Hotbar "..i,L.slotX(i),19)
     end
-    selFrame = U.sprite(hudRoot, "Hotbar Select", "bottom", 0, -1 * S, 24 * S, 24 * S,
-                        "assets/ui/widgets.png", "hotbar_select")
-    titleLabel = U.label(hudRoot, "Hotbar Title", "bottom", 0, 22 * S + 46, 400, 22, "", 1, true)
+    selFrame=L.sprite(panel,"Hotbar Select",L.selectX(Inv.selected),23,24,23,
+        "assets/ui/widgets.png","hotbar_select")
+    offHudPanel=L.sprite(panel,"Off-hand HUD Frame",L.BAR_X-29,23,29,24,
+        "assets/ui/widgets-1.9.png","offhand_left")
+    offHud=L.slot(panel,"Off-hand HUD",L.BAR_X-26,19)
+    U.show(offHudPanel,false);U.show(offHud.bg,false)
+    titleLabel=L.text(panel,"Hotbar Title",-122,L.TITLE_TOP,244,9,Vec4(1,1,1,1),1,true)
     Inv.titleTimer = 0
     Inv.lastSelected = 0
 end
@@ -289,7 +320,7 @@ local function buildWindow(which)
     local n = which == "table" and 3 or 2
     -- Заголовки (drawGuiContainerForegroundLayer): цвет 0x404040, без тени.
     if which == "inventory" then
-        list.title = title(screenRoot, "Crafting", 86, 16)        -- container.crafting
+        list.title = title(screenRoot, "Crafting", 97, 6)        -- container.crafting
     else
         list.title = title(screenRoot, "Crafting", 28, 6)
         list.title2 = title(screenRoot, "Inventory", 8, LAYOUT.H - 96 + 2)
@@ -319,6 +350,14 @@ local function buildWindow(which)
         local px, py = (p[1] + p[3] / 2 - LAYOUT.W / 2) * S, (p[2] + p[4] / 2 - LAYOUT.H / 2) * S
         list.preview = ui.image{parent = screenRoot, name = "Preview", anchor = "center", x = px, y = py,
                                 w = p[3] * S, h = p[4] * S, color = Vec4(1, 1, 1, 0)}
+        -- The original 1.9 background already contains the frame.
+        local ox, oy = L.offhand[1], L.offhand[2]
+        local cx, cy = at(ox, oy)
+        list.offhandIcon = ui.image{parent = screenRoot, name = "Empty Off-hand Shield",
+            anchor = "center", x = cx, y = cy, w = 16 * S, h = 16 * S,
+            image = "assets/textures/items/empty_armor_slot_shield.png"}
+        list.slots[#list.slots + 1] = {bg = list.offhandIcon}
+        slot("off", Inv.OFFHAND, ox, oy)
     end
     windows[which] = list
 end
@@ -366,6 +405,7 @@ local function buildChestWindow(rows)
 end
 
 function Inv.buildScreen()
+    Tooltip.build()
     screenRoot = U.screen("Backpack", 20)
     local dim = U.fill(screenRoot, "Backpack Dim", "top_left", 0, 0, 10, 10, Vec4(0, 0, 0, 0.55))
     dim.stretch = "both"
@@ -399,11 +439,35 @@ end
 
 -- size: 2 — рюкзак, 3 — верстак. nil — закрыть/открыть рюкзак.
 -- Печь — Inv.openFurnace.
+function Inv.pending()
+    local out={}
+    for i=1,9 do
+        local s=Inv.grid[i]
+        if s then out[#out+1]={id=s.id,n=s.n,wear=s.wear} end
+    end
+    local s=Inv.held
+    if s then out[#out+1]={id=s.id,n=s.n,wear=s.wear} end
+    return out
+end
+
+function Inv.restorePending(saved)
+    if type(saved)~="table" then return end
+    for i=1,10 do
+        local s=saved[i]
+        if type(s)=="table" and B.byId[s.id] and not B.mixed[s.id]
+            and math.type(s.n)=="integer" and s.n>0 and s.n<=stackMax(s.id) then
+            giveBack(s)
+        end
+    end
+end
+
 function Inv.toggleScreen(size)
+    Tooltip.hide()
+    drag,lastClick=nil,nil
     Inv.screenOpen = not Inv.screenOpen
     U.show(screenRoot, Inv.screenOpen)
     SetMouseCaptured(not Inv.screenOpen)
-    input.ReleaseAll()
+    if input.DiscardUiInput then input.DiscardUiInput() else input.ReleaseAll() end
     if Inv.screenOpen and Inv.chest then
         Inv.gridSize = 2
         showWindow("chest" .. Inv.chest.rows)
@@ -420,6 +484,12 @@ function Inv.toggleScreen(size)
             A.setPreview(Inv.gridSize == 2)
         end
     else
+        if require("coop").guest() then
+            local _,seq=require("coop").command("close",{});Inv.lanCloseSeq=seq
+            Inv.held=nil;Inv.grid={};Inv.chest=nil;Inv.furnace=nil
+            require("avatar").setPreview(false)
+            return
+        end
         for i = 1, 9 do giveBack(Inv.grid[i]); Inv.grid[i] = nil end
         giveBack(Inv.held)
         Inv.held = nil
@@ -488,9 +558,10 @@ local function clickFurnaceOut(right, shift)
     local fs = Inv.furnace.slots
     local s = fs[3]
     if not s then return end
+    local before = s.n
     local h = Inv.held
     if shift then
-        local left = Inv.add(s.id, s.n)
+        local left = Inv.add(s.id, s.n, s.wear)
         if left == 0 then fs[3] = nil else s.n = left end
     elseif not h then
         local n = right and math.ceil(s.n / 2) or s.n
@@ -503,6 +574,7 @@ local function clickFurnaceOut(right, shift)
         s.n = s.n - k
         if s.n == 0 then fs[3] = nil end
     end
+    require("furnace").takeExperience(s.id,before-(fs[3] and fs[3].n or 0))
 end
 
 local function gridIndex(region)
@@ -573,13 +645,20 @@ Inv.shiftChest = shiftChest
 local function clickStore(t, idx, right, shift, kind)
     local s = t[idx]
     local h = Inv.held
+    if shift and not right and kind=="off" then
+        if s then
+            local left=Inv.add(s.id,s.n,s.wear)
+            if left==0 then t[idx]=nil else s.n=left end
+        end
+        return
+    end
     if shift and not right and Inv.chest and (kind == "chest" or kind == "inv") then
         shiftChest(t, idx, kind)
         return
     end
     if shift and not right and kind == "furnace" then
         if s then
-            local left = Inv.add(s.id, s.n)
+            local left = Inv.add(s.id, s.n, s.wear)
             if left == 0 then t[idx] = nil else s.n = left end
         end
         return
@@ -653,6 +732,20 @@ local function clickResult(shift)
     takeResult(r)
 end
 
+-- The host resolves clicks against its current inventory/container, in order.
+function Inv.netClick(kind,index,right,shift)
+    if type(index)~="number" or index%1~=0 then return false,"Invalid slot." end
+    local limits={inv=40,off=41,craft=Inv.gridSize*Inv.gridSize,result=1,
+        chest=Inv.chest and Inv.chest.rows*9 or 0,furnace=Inv.furnace and 3 or 0}
+    if not limits[kind] or index<1 or index>limits[kind] or kind=="off" and index~=41 then
+        return false,"Invalid container slot."
+    end
+    if kind=="result" then clickResult(shift)
+    elseif kind=="furnace" and index==3 then clickFurnaceOut(right,shift)
+    else clickStore(store(kind),index,right,shift,kind) end
+    return true
+end
+
 -- Полосы печи: огонь сгорает сверху вниз (видна нижняя часть), стрелка
 -- растёт слева направо. Кусок картинки — в пикселях её листа (512 = 2×256).
 function Inv.updateFurnaceBars()
@@ -681,8 +774,6 @@ function Inv.updateFurnaceBars()
 end
 
 -- --- Перетаскивание, сбор, выброс из ячейки ---------------------------------
-
-local drag, lastClick
 
 -- Можно ли положить стопку из руки в ячейку при перетаскивании
 -- (func_94527_a): пусто или тот же предмет с местом. Результат — нельзя.
@@ -787,6 +878,7 @@ function Inv.hotbarSwap(region, k)
     elseif hot and accepts then
         t[idx], Inv.slots[k] = hot, nil
     end
+    if not accepts and s and not t[idx] then require("furnace").takeExperience(s.id,s.n) end
 end
 
 -- Выбросить из ячейки один предмет или всю стопку (Q / Ctrl+Q).
@@ -799,11 +891,97 @@ local function dropFromSlot(region, all)
     require("drops").throwFromPlayer(s.id, n, s.wear)
     s.n = s.n - n
     if s.n <= 0 then t[idx] = nil end
+    if region.kind=="furnace" and idx==3 then require("furnace").takeExperience(s.id,n) end
 end
 
+local rawClickStore,rawClickResult,rawFurnaceOut=clickStore,clickResult,clickFurnaceOut
+local rawSpread,rawGather,rawSwap,rawDrop=spread,gather,Inv.hotbarSwap,dropFromSlot
+local function netRequest(action,data)
+    data=data or {};data.action=action;data.selected=Inv.selected
+    return require("coop").command("inventory",data)
+end
+local function netRegion(kind,index)
+    if type(kind)~="string" or type(index)~="number" or index%1~=0 then return end
+    local limits={inv=40,off=41,craft=Inv.gridSize*Inv.gridSize,result=1,
+        chest=Inv.chest and Inv.chest.rows*9 or 0,furnace=Inv.furnace and 3 or 0}
+    if not limits[kind] or index<1 or index>limits[kind] or kind=="off" and index~=41 then return end
+    local at=index
+    if kind=="craft" then at=((index-1)//Inv.gridSize)*3+(index-1)%Inv.gridSize+1 end
+    return {kind=kind,index=at}
+end
+function Inv.netAction(d)
+    if type(d)~="table" then return false,"Invalid inventory command." end
+    if d.action=="click" then return Inv.netClick(d.kind,d.index,d.right==true,d.shift==true) end
+    if d.action=="gather" then rawGather();return true end
+    if d.action=="dropHeld" then
+        local h=Inv.held
+        if h then
+            local n=d.one==true and 1 or h.n
+            require("drops").throwFromPlayer(h.id,n,h.wear)
+            h.n=h.n-n;if h.n<=0 then Inv.held=nil end
+        end
+        return true
+    end
+    if d.action=="spread" then
+        if type(d.targets)~="table" or #d.targets<1 or #d.targets>64 or not Inv.held or #d.targets>Inv.held.n then return false,"Invalid drag." end
+        local set,seen={},{}
+        for _,target in ipairs(d.targets) do
+            if type(target)~="table" then return false,"Invalid drag target." end
+            local r=netRegion(target.kind,target.index)
+            local key=tostring(target.kind)..":"..tostring(target.index)
+            if not r or seen[key] or not canDragInto(r) then return false,"Invalid drag target." end
+            seen[key]=true;set[#set+1]=r
+        end
+        rawSpread(set,d.right==true);return true
+    end
+    local r=netRegion(d.kind,d.index)
+    if not r then return false,"Invalid slot." end
+    if d.action=="hotbar" and type(d.hotbar)=="number" and d.hotbar%1==0 and d.hotbar>=1 and d.hotbar<=9 then
+        rawSwap(r,d.hotbar);return true
+    elseif d.action=="drop" then rawDrop(r,d.all==true);return true end
+    return false,"Unknown inventory command."
+end
+clickStore=function(t,idx,right,shift,kind)
+    if require("coop").guest() then return netRequest("click",{kind=kind,index=idx,right=right,shift=shift}) end
+    return rawClickStore(t,idx,right,shift,kind)
+end
+clickResult=function(shift)
+    if require("coop").guest() then return netRequest("click",{kind="result",index=1,shift=shift}) end
+    return rawClickResult(shift)
+end
+clickFurnaceOut=function(right,shift)
+    if require("coop").guest() then return netRequest("click",{kind="furnace",index=3,right=right,shift=shift}) end
+    return rawFurnaceOut(right,shift)
+end
+spread=function(set,right)
+    if require("coop").guest() then
+        local targets={};for _,r in ipairs(set) do targets[#targets+1]={kind=r.kind,index=gridIndex(r)} end
+        return netRequest("spread",{targets=targets,right=right})
+    end
+    return rawSpread(set,right)
+end
+gather=function()
+    if require("coop").guest() then return netRequest("gather") end
+    return rawGather()
+end
+Inv.hotbarSwap=function(r,k)
+    if require("coop").guest() then return netRequest("hotbar",{kind=r.kind,index=gridIndex(r),hotbar=k}) end
+    return rawSwap(r,k)
+end
+dropFromSlot=function(r,all)
+    if require("coop").guest() then return netRequest("drop",{kind=r.kind,index=gridIndex(r),all=all}) end
+    return rawDrop(r,all)
+end
 function Inv.update(dt)
+    if Inv.screenOpen and Inv.window=="inventory" and not Inv.held and not drag and WasActionPressed("Swap Off Hand") then
+        require("interact").cancelHandUse()
+        Inv.swapOffhand()
+    end
     for i = 1, 9 do U.setSlot(hotbar[i], Inv.slots[i]) end
-    selFrame.place((-91 - 1 + (Inv.selected - 1) * 20 + 12) * U.HUD, -1 * U.HUD)
+    selFrame.place(L.rect(L.selectX(Inv.selected),23,24,23))
+    local off=Inv.current("off")
+    U.show(offHudPanel,off~=nil);U.show(offHud.bg,off~=nil)
+    if off then U.setSlot(offHud,off) end
     -- Название предмета над панелью — на пару секунд после смены ячейки.
     local cur = Inv.slots[Inv.selected]
     local curId = cur and cur.id or 0
@@ -815,7 +993,7 @@ function Inv.update(dt)
     Inv.titleTimer = math.max(0, Inv.titleTimer - dt)
     titleLabel.text_color = Vec4(1, 1, 1, math.min(1, Inv.titleTimer))
 
-    if not Inv.screenOpen then return end
+    if not Inv.screenOpen then Tooltip.hide(); return end
     for _, s in ipairs(regions) do
         if s.window == Inv.window then
             if s.kind == "inv" then
@@ -825,6 +1003,11 @@ function Inv.update(dt)
                     local io = icons[s.index - Inv.ARMOR + 1]
                     if io then U.show(io, Inv.slots[s.index] == nil) end
                 end
+            elseif s.kind == "off" then
+                local stack = Inv.slots[s.index]
+                U.setSlot(s, stack)
+                local silhouette = windows[Inv.window].offhandIcon
+                if silhouette then U.show(silhouette, stack == nil) end
             elseif s.kind == "craft" then U.setSlot(s, Inv.grid[gridIndex(s)])
             elseif s.kind == "furnace" then U.setSlot(s, Inv.furnace.slots[s.index])
             elseif s.kind == "chest" then U.setSlot(s, Inv.chest.slots[s.index]) end
@@ -835,7 +1018,7 @@ function Inv.update(dt)
     elseif Inv.chest then
         -- Сундук сломан, ушёл далеко или стал парой — окно закрывается
         -- (isUseableByPlayer), предметы остаются в его ячейках.
-        if not require("chest").usable(Inv.chest, require("player")) then
+        if not require("coop").guest() and not require("chest").usable(Inv.chest, require("player")) then
             Inv.toggleScreen()
             return
         end
@@ -880,7 +1063,12 @@ function Inv.update(dt)
             end
         end
     elseif left or right then
-        if region and region.kind == "result" then
+        local double = left and not shift and region and lastClick and lastClick.region==region
+            and Time.total()-lastClick.t<0.25 and Inv.held
+        if double then
+            gather()
+            lastClick=nil
+        elseif region and region.kind == "result" then
             clickResult(shift)
         elseif region and region.kind == "furnace" and region.index == 3 then
             clickFurnaceOut(right, shift)
@@ -889,16 +1077,10 @@ function Inv.update(dt)
         elseif region then
             local now = Time.total()
             local idx = gridIndex(region)
-            -- Двойной клик ЛКМ по ячейке со стопкой в руке — собрать в руку
-            -- такие же предметы со всего окна (func_146983_a).
-            if left and not shift and lastClick and lastClick.region == region and now - lastClick.t < 0.25
-                and Inv.held then
-                gather()
-            else
-                clickStore(store(region.kind), idx, right, shift, region.kind)
-            end
-            lastClick = {region = region, t = now}
-        elseif Inv.held and outside then
+            clickStore(store(region.kind), idx, right, shift, region.kind)
+            lastClick = left and not shift and {region = region, t = now} or nil
+        elseif Inv.held and outside and cursor.x>=0 and cursor.y>=0
+            and cursor.x<size.x and cursor.y<size.y then
             -- За окном — выбросить: ЛКМ — всю стопку, ПКМ — один предмет.
             require("drops").throwFromPlayer(Inv.held.id, right and 1 or Inv.held.n, Inv.held.wear)
             if right then
@@ -932,6 +1114,19 @@ function Inv.update(dt)
         U.setSlot(heldSlot, Inv.held)
     end
     heldSlot.bg.place(cursor.x - 8 * U.WIN, cursor.y - 8 * U.WIN)
+    local hovered
+    if region and not Inv.held and not drag then
+        if region.kind == "result" then
+            local r = Inv.result()
+            if r then
+                if not region.tooltipStack or region.tooltipStack.id~=r.out then region.tooltipStack={id=r.out} end
+                hovered=region.tooltipStack
+            end
+        else
+            hovered=store(region.kind)[gridIndex(region)]
+        end
+    end
+    Tooltip.update(hovered,cursor,size)
 end
 
 -- Самопроверка (--gencheck, строка INVCHECK): правила окна без мыши.
@@ -975,6 +1170,50 @@ function Inv.selfCheck()
     return string.format("INVCHECK: %s поровну=%s по_одному=%s предпросмотр=%s чужая=%s сбор=%s Q=%s CtrlQ=%s",
         ok and "PASS" or "FAIL", tostring(even), tostring(ones), tostring(preview), tostring(blocked),
         tostring(gathered), tostring(q1), tostring(q2))
+end
+
+-- Same handlers used by mouse, hotbar keys and Q in the actual furnace screen.
+function Inv.furnaceXpCheck()
+    local F=require "furnace"
+    local D=require "drops"
+    local slots,held,furnace,take,throw=Inv.slots,Inv.held,Inv.furnace,F.takeExperience,D.throwFromPlayer
+    local received=0
+    local iron=B.byName.iron_ingot.id
+    F.takeExperience=function(id,n) assert(id==iron and n>=0); received=received+n end
+    D.throwFromPlayer=function() end
+    local success,err=pcall(function()
+        local out={kind="furnace",index=3}
+        Inv.furnace={slots={[3]={id=iron,n=11}}}
+        Inv.held=nil
+        Inv.slots={}
+        clickFurnaceOut(true,false)
+        assert(received==6 and Inv.held.n==6 and Inv.furnace.slots[3].n==5)
+        Inv.held={id=iron,n=63}
+        clickFurnaceOut(false,false)
+        assert(received==7 and Inv.furnace.slots[3].n==4)
+        clickFurnaceOut(false,false)
+        assert(received==7 and Inv.furnace.slots[3].n==4)
+        for i=1,Inv.SIZE do Inv.slots[i]={id=B.byName.stone.id,n=64} end
+        clickFurnaceOut(false,true)
+        assert(received==7 and Inv.furnace.slots[3].n==4)
+        Inv.slots[9]=nil
+        Inv.hotbarSwap(out,9)
+        assert(received==11 and not Inv.furnace.slots[3] and Inv.slots[9].n==4)
+        Inv.furnace.slots[3]={id=iron,n=4}
+        dropFromSlot(out,false)
+        assert(received==12 and Inv.furnace.slots[3].n==3)
+        Inv.slots[10]=nil
+        clickFurnaceOut(false,true)
+        assert(received==15 and not Inv.furnace.slots[3] and Inv.slots[9].n==7)
+        assert(F.resultExperience(iron,10)==7)
+        assert(F.resultExperience(iron,1,function() return 0.69 end)==1)
+        assert(F.resultExperience(iron,1,function() return 0.70 end)==0)
+        assert(F.resultExperience(B.byName.gold_ingot.id,7)==7)
+        assert(F.resultExperience(B.byName.glass.id,7,function() return 0.6 end)==1)
+        assert(F.resultExperience(B.byName.stone.id,19,function() return 0.95 end)==1)
+    end)
+    Inv.slots,Inv.held,Inv.furnace,F.takeExperience,D.throwFromPlayer=slots,held,furnace,take,throw
+    return "FURNACEXPCHECK: "..(success and "PASS" or ("FAIL "..tostring(err)))
 end
 
 return Inv

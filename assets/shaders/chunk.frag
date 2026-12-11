@@ -12,11 +12,16 @@ in vec3 vNormal;
 in vec3 vWorld;
 in vec3 vTint;
 in float vAlpha;
+flat in vec3 vBiomeTint;
+flat in int vBiomeMode;
 
 uniform sampler2D uAtlas;    // Атлас граней
 uniform sampler2D uLightCells; // Световая карта
 uniform vec3 uViewPos;
 uniform float uOpacity;
+uniform float uIceSurface;
+uniform float uWinterVegetation; // 0 [0, 1] Winter plant color
+uniform vec4 uHeldLight; // World position.xyz and block-light level.w
 
 // @header Свет
 uniform float uEntityLight;  // 0 [0, 1] Свет из цвета объекта
@@ -40,7 +45,11 @@ vec3 toSrgb(vec3 c) {
 
 void main() {
     vec4 tex = texture(uAtlas, vUV);
-    if (tex.a < 0.5 && uOpacity >= 0.999) discard;
+    if (vBiomeMode == 1 || (vBiomeMode == 2 && tex.a < 0.75))
+        tex.rgb = toLinear(toSrgb(tex.rgb) * vBiomeTint);
+    if (vBiomeMode == 2) tex.a = 1.0; // alpha carries an overlay mask, not transparency
+    bool ironBars = vLight.x >= 16.0;
+    if (ironBars ? tex.a <= 0.1 : (tex.a < 0.5 && uOpacity >= 0.999)) discard;
 
     vec3 n = normalize(vNormal);
     float side;
@@ -49,10 +58,11 @@ void main() {
     else if (abs(n.z) > 0.5) side = 0.8;
     else side = 0.6;
     float ao = clamp(length(vNormal), 0.0, 1.0);
+    if (uIceSurface > 0.5) { side = 1.0; ao = 1.0; if (tex.a < 0.01) discard; }
 
     // Уровни света: у участка — из вершины; у предмета, руки, стрелы — из
     // цвета объекта (уровни клетки, где он стоит: небо/15, блоки/15).
-    vec2 level = vLight;
+    vec2 level = vLight - vec2(ironBars ? 16.0 : 0.0, 0.0);
     vec3 tint = vTint;
     if (uEntityLight > 0.5) {
         level = toSrgb(vTint).xy * 15.0;
@@ -60,7 +70,27 @@ void main() {
     }
     // Ячейка карты: X — блоки, Y — небо; центры ячеек — (уровень + 0.5)/16.
     vec3 lm = textureLod(uLightCells, (vec2(level.y, level.x) + 0.5) / 16.0, 0.0).rgb;
-    vec3 color = tex.rgb * uTint * tint * lm * toLinear(vec3(side * ao));
+    if (uHeldLight.w > level.y) {
+        vec3 delta = vWorld - uHeldLight.xyz;
+        float d2 = dot(delta, delta);
+        if (d2 < 56.25) {
+            float moving = uHeldLight.w * (1.0 - sqrt(d2) / 7.5);
+            if (moving > level.y) {
+                float low = floor(moving);
+                float sky = (level.x + 0.5) / 16.0;
+                vec3 a = textureLod(uLightCells, vec2((low + 0.5) / 16.0, sky), 0.0).rgb;
+                vec3 b = textureLod(uLightCells, vec2((low + 1.5) / 16.0, sky), 0.0).rgb;
+                lm = mix(a, b, fract(moving));
+            }
+        }
+    }
+    // Old worlds retain the original baked tiles. Seasonal desaturation
+    // also applies to already climate-colored vegetation in the new world.
+    float green = smoothstep(0.018, 0.16, tex.g - max(tex.r, tex.b));
+    float gray = dot(tex.rgb, vec3(0.213, 0.715, 0.072));
+    vec3 albedo = mix(tex.rgb, vec3(gray * 0.98, gray, gray * 1.02),
+                      clamp(uWinterVegetation, 0.0, 1.0) * 0.23 * green);
+    vec3 color = albedo * uTint * tint * lm * toLinear(vec3(side * ao));
 
     float dist = length(vWorld - uViewPos);
     float fogStart = mix(uFogStart, 0.0, uUnderwater);

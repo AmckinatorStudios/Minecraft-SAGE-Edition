@@ -66,9 +66,10 @@ function Worlds.list()
 end
 
 -- Новый мир: слот и метка (сам мир строится при входе, не здесь).
-function Worlds.create(name)
+function Worlds.create(name, herobrineEnabled)
     local folder = Worlds.folderFor(name)
-    return {slot = slotOf(folder), name = name, folder = folder, mode = "Survival", new = true}
+    return {slot = slotOf(folder), name = name, folder = folder, mode = "Survival", new = true,
+            herobrineEnabled = herobrineEnabled == true}
 end
 
 function Worlds.delete(w)

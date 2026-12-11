@@ -29,6 +29,7 @@ local Hand = {}
 local arms = {}
 local item, mapObj
 local itemKey = nil
+local offItem,offMap,offKey,offMapParts
 local HAND_BLOCK = "assets/materials/hand_block.sagemat"
 local HAND_ITEM = "assets/materials/hand_item.sagemat"
 local HIDDEN = Vec3(0.0001, 0.0001, 0.0001)
@@ -78,10 +79,10 @@ end
 
 -- Правая рука ModelBiped: коробка (-3,-2,-2) 4×12×4 от точки вращения,
 -- верхний слой (рукав) — на 0.25 пикселя шире.
-local function armMesh()
+local function armMesh(legacy)
     local pos, nrm, uv, idx = {}, {}, {}, {}
     boxInto(pos, nrm, uv, idx, -3, -2, -2, 4, 12, 4, 40, 16, 0)
-    boxInto(pos, nrm, uv, idx, -3, -2, -2, 4, 12, 4, 40, 32, 0.25)
+    if not legacy then boxInto(pos, nrm, uv, idx, -3, -2, -2, 4, 12, 4, 40, 32, 0.25) end
     local m = mesh()
     m.arrays{position = pos, normal = nrm, uv = uv, index = idx}
     return m
@@ -157,15 +158,16 @@ end
 -- факел, тростник — плоской иконкой.
 function Hand.isCube(id)
     local d = B.byId[id]
-    return d and d.isBlock and d.draw ~= "cross" and d.draw ~= "torch" and d.draw ~= "ladder"
+    return d and d.isBlock and d.draw ~= "cross" and d.draw ~= "torch" and d.draw ~= "ladder" and d.draw ~= "pane"
 end
 
 -- Поставить объекту меш предмета id (куб или плоский) и его материал.
 local cubeCache = {}
 function Hand.setItemMesh(obj, id)
     if Hand.isCube(id) then
-        cubeCache[id] = cubeCache[id] or require("drops").cubeMesh(id, 1)
-        cubeCache[id].apply(obj)
+        local key = Atl.festiveIcon(id) and id + 1024 or id
+        cubeCache[key] = cubeCache[key] or require("drops").cubeMesh(id, 1)
+        cubeCache[key].apply(obj)
         SetMaterial(obj, HAND_BLOCK)
     else
         Hand.flatItemMesh(id, require("needle").frame(id)).apply(obj)
@@ -176,7 +178,8 @@ end
 -- Ключ меша предмета: номер и кадр стрелки (компас, часы) — меш меняется,
 -- когда стрелка перешла на другой кадр.
 function Hand.meshKey(id)
-    return id * 1000 + (require("needle").frame(id) or 0)
+    return id * 1000 + (require("needle").frame(id) or 0) + (Atl.festiveIcon(id) and 1e7 or 0)
+        + (Atl.iconsReady and not Hand.isCube(id) and 1e8 or 0)
 end
 
 -- Как ItemRenderer.renderItem ставит предмет (общая часть первого и третьего
@@ -198,11 +201,15 @@ end
 -- рука не уходит в блоки, как и у оригинала (renderHand после мира).
 Hand.LAYER = "viewmodel"
 
+local armMeshes,armLegacy={},nil
 function Hand.init(cameraObj)
+    local normal=armMeshes[false] or armMesh(false)
+    armMeshes[false],armLegacy=normal,false
+    itemKey=nil
     for i = 1, 2 do
         arms[i] = SpawnObject("First Person Arm " .. i)
         arms[i]:SetParent(cameraObj)
-        armMesh().apply(arms[i])
+        normal.apply(arms[i])
         arms[i]:GetRenderer().Layer = Hand.LAYER
         arms[i].Transform.Scale = HIDDEN
     end
@@ -212,21 +219,24 @@ function Hand.init(cameraObj)
     mapObj = SpawnObject("First Person Map")
     mapObj:SetParent(cameraObj)
     mapObj.Transform.Scale = HIDDEN
+    offItem=SpawnObject("First Person Off Hand");offItem:SetParent(cameraObj);offItem.Transform.Scale=HIDDEN
+    offMap=SpawnObject("First Person Off Hand Map");offMap:SetParent(cameraObj);offMap.Transform.Scale=HIDDEN
+    offKey,offMapParts=nil,{}
 end
 
-function Hand.setMaterial(mat)
+function Hand.setMaterial(mat,legacy)
+    legacy=legacy==true
+    if armLegacy~=legacy then
+        armMeshes[legacy]=armMeshes[legacy] or armMesh(legacy)
+        for _,a in ipairs(arms) do armMeshes[legacy].apply(a);a:GetRenderer().Layer=Hand.LAYER end
+        armLegacy=legacy
+    end
     for _, a in ipairs(arms) do SetMaterial(a, mat) end
 end
 
 -- Покачивание (EntityRenderer.setupViewBobbing) — матрица пространства глаза.
-function Hand.bobMatrix()
-    local f2, f3, f4 = Anim.bobbing()
-    local m = M.identity()
-    M.translate(m, sin(f2 * PI) * f3 * 0.5, -abs(cos(f2 * PI) * f3), 0)
-    M.rotate(m, sin(f2 * PI) * f3 * 3, 0, 0, 1)
-    M.rotate(m, abs(cos(f2 * PI - 0.2) * f3) * 5, 1, 0, 0)
-    M.rotate(m, f4, 1, 0, 0)
-    return m
+function Hand.bobMatrix(enabled)
+    return require("playercamera").bobMatrix(Anim, enabled)
 end
 
 -- Правая рука модели в позе renderFirstPersonArm: точка вращения (-5, 2, 0),
@@ -275,10 +285,99 @@ local function drawMap(base, sw, eq, mcPitch, mapTex)
 end
 
 -- Каждый кадр. visible — вид глазами; heldId — что в руке (0 — пусто).
-function Hand.update(dt, visible, P, heldId)
+-- Arm animation is mirrored by changing translations/rotation signs, not by
+-- applying a negative scale to the mesh (which would reverse winding/UVs).
+function Hand.offTransform(eq,sw,u,id)
+    local m=M.identity()
+    local side=-1
+    local action=u and u.action
+    local s=sin(sqrt(math.max(0,sw))*PI)
+    if action=="eat" or action=="drink" then
+        local left=u.count-Anim.partial+1
+        local k=left/u.max
+        local factor=1-math.max(0,k)^27
+        if k<.8 then M.translate(m,0,abs(cos(left/4*PI)*.1),0) end
+        M.translate(m,side*factor*.6,-factor*.5,0)
+        M.rotate(m,side*factor*90,0,1,0)
+        M.rotate(m,factor*10,1,0,0)
+        M.rotate(m,side*factor*30,0,0,1)
+    elseif not action then
+        M.translate(m,side*(-.4*s),.2*sin(sqrt(math.max(0,sw))*2*PI),-.2*sin(sw*PI))
+    end
+    M.translate(m,side*.56,-.52-(1-eq)*.6,-.72)
+    if action=="bow" then
+        M.translate(m,side*(-.2785682),.1834439,.1573153)
+        M.rotate(m,-13.935,1,0,0);M.rotate(m,side*35.3,0,1,0);M.rotate(m,side*(-9.785),0,0,1)
+        local ticks=u.max-u.count+Anim.partial-1
+        local f=math.max(0,ticks)/20
+        f=math.min(1,(f*f+2*f)/3)
+        if f>.1 then M.translate(m,0,sin((ticks-.1)*1.3)*.004*(f-.1),0) end
+        M.translate(m,0,0,f*.04);M.scale(m,1,1,1+f*.2)
+        M.rotate(m,side*45,0,-1,0)
+    elseif action=="block" then
+        -- Keep the project's pre-1.9 sword parry, mirrored for this hand.
+        M.translate(m,.20,.08,0)
+        M.rotate(m,-30,0,1,0);M.rotate(m,-80,1,0,0);M.rotate(m,-60,0,1,0)
+    elseif not action then
+        M.rotate(m,side*(45-sin(sw*sw*PI)*20),0,1,0)
+        M.rotate(m,side*s*(-20),0,0,1)
+        M.rotate(m,s*(-80),1,0,0)
+        M.rotate(m,side*(-45),0,1,0)
+    end
+    if Hand.isCube(id) then
+        M.rotate(m,-45,0,1,0)
+        M.scale(m,.4)
+    else
+        M.translate(m,-1.13/16,3.2/16,1.13/16)
+        M.rotate(m,90,0,1,0)
+        M.rotate(m,-25,0,0,1)
+        M.scale(m,.68)
+        M.translate(m,-.5,-.5,1/32)
+    end
+    return m
+end
+
+function Hand.updateOff(visible,P,bobbing,base)
+    if not offItem then return end
+    if not visible then hide(offItem);hide(offMap);return end
+    local eq,id,sw,stack=Anim.offPose()
+    if id==0 then hide(offItem);hide(offMap);return end
+    local d=B.byId[id]
+    local u=Anim.offUse
+    if u and (u.id~=id or u.stack~=stack) then u=nil end
+    if d.map and stack and stack.wear then
+        hide(offItem)
+        local m=M.copy(base)
+        M.translate(m,-.46,-.5-(1-eq)*.6,-.78)
+        M.rotate(m,12,0,1,0);M.rotate(m,-8,0,0,1)
+        M.scale(m,.004);M.translate(m,-64,-64,0)
+        require("map").placeInHand(offMap,m,stack.wear,Hand.LAYER,offMapParts)
+        return
+    end
+    hide(offMap)
+    local visual=id
+    if u and u.action=="bow" then
+        local j=u.max-u.count
+        visual=j>=18 and B.byName.bow_pulling_2.id or j>=13 and B.byName.bow_pulling_1.id
+             or j>0 and B.byName.bow_pulling_0.id or id
+    end
+    local key=Hand.meshKey(visual)
+    if key~=offKey then
+        Hand.setItemMesh(offItem,visual)
+        offItem:GetRenderer().Layer=Hand.LAYER
+        offKey=key
+    end
+    local sl,bl=table.unpack(Hand.lightLevels)
+    if id==B.byName.torch.id then bl=math.max(bl,B.byName.torch.light) end
+    require("lightmap").applyLevels(offItem,sl,bl)
+    M.applyTo(offItem,M.mul(base,Hand.offTransform(eq,sw,u,id)))
+end
+
+function Hand.update(dt, visible, P, heldId, bobbing)
     if not item then return end
     if not visible then
         hide(arms[1]); hide(arms[2]); hide(item); hide(mapObj)
+        Hand.updateOff(false)
         return
     end
     local eq, shown = Anim.equip()
@@ -289,19 +388,21 @@ function Hand.update(dt, visible, P, heldId)
     local Light = require "lightmap"
     local ex, ey, ez = P.eye()
     local ls, lb = Light.levels(ex, ey, ez)
+    if shown == B.byName.torch.id then lb = math.max(lb, B.byName.torch.light) end
     Light.applyLevels(item, ls, lb)
     Hand.lightLevels = {ls, lb}
     -- Наклон от удара (renderHand → hurtCameraEffect) — перед покачиванием:
     -- рука и предмет наклоняются вместе с видом.
     local base = M.identity()
     M.rotate(base, require("hurt").roll(), 0, 0, 1)
-    base = M.mul(base, Hand.bobMatrix())
+    base = M.mul(base, Hand.bobMatrix(bobbing))
     -- Отставание руки от взгляда: (взгляд − отставший)·0.1 (знаки Minecraft:
     -- наклон вниз — плюс, рыскание — в другую сторону, чем у игры).
     local lagPitch, lagYaw = Anim.armLag()
     M.rotate(base, (lagPitch - P.pitch) * 0.1, 1, 0, 0)
     M.rotate(base, (lagYaw - Anim.viewYaw()) * 0.1, 0, 1, 0)
 
+    Hand.updateOff(true,P,bobbing,base)
     local d = shown ~= 0 and B.byId[shown] or nil
     if d and d.map then
         hide(item)

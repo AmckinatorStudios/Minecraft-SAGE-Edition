@@ -18,6 +18,16 @@ W.SIZE = 16
 W.HEIGHT = 128
 W.SECTIONS = W.HEIGHT // 16
 W.SEA = 62
+W.version = 2
+function W.configure(version)
+    version=version==4 and 4 or version==3 and 3 or 2
+    assert(W.version==version or not next(W.chunks),"world mode cannot change with loaded chunks")
+    W.version=version
+    W.HEIGHT=version>=3 and 256 or 128
+    W.SECTIONS=W.HEIGHT//16
+    W.SEA=version>=3 and 63 or 62
+end
+W.WATER_SURFACE = 0.875
 
 local ID_MASK = 0x3FF
 local SKY_SHIFT, BLK_SHIFT = 10, 14
@@ -26,11 +36,24 @@ local META_SHIFT = 18
 local META_MASK = 15 << META_SHIFT
 
 W.chunks = {}      -- [ключ участка] = участок
+W.seasonCollider = {} -- transient snow updates merged by native-physics section
+W.seasonMesh = {}  -- batches visual-only seasonal packing by section
 W.dirty = {}       -- [ключ секции] = true — меш секции нужно пересобрать
 W.colDirty = {}    -- [ключ секции] = true — сменился блок: пересобрать коллайдер (colliders.lua)
 
-local function ckey(cx, cz) return (cx + 32768) * 65536 + (cz + 32768) end
-W.ckey = ckey
+local function ckey(cx,cz)
+    if W.version==2 then return (cx+32768)*65536+cz+32768 end
+    return (cx+2097152)*4194304+cz+2097152
+end
+W.ckey=ckey
+function W.chunkCoords(key)
+    if W.version==2 then return key//65536-32768,key%65536-32768 end
+    return key//4194304-2097152,key%4194304-2097152
+end
+function W.atWorldBorder(cx,cz)
+    local limit=W.version>=3 and 2097115 or 32760
+    return cx < -limit or cx >= limit or cz < -limit or cz >= limit
+end
 
 -- Ключ секции: участок и номер секции по высоте в одном числе.
 local function skey(cx, sy, cz) return ckey(cx, cz) * 16 + sy end
@@ -102,23 +125,53 @@ end
 -- Блок или его форма (метаданные: дверь, люк) сменились — коллайдер секции и
 -- соседних (у границы: грань куба зависит от соседа) устарел. Свет коллайдер
 -- не трогает, поэтому пометка — здесь, а не в markDirty.
-local function colMark(x, y, z)
+local function colMark(x,y,z,deadline)
     local cx, cz, sy = x // 16, z // 16, y >> 4
     local lx, ly, lz = x & 15, y & 15, z & 15
-    local cd = W.colDirty
-    cd[skey(cx, sy, cz)] = true
-    if lx == 0 then cd[skey(cx - 1, sy, cz)] = true elseif lx == 15 then cd[skey(cx + 1, sy, cz)] = true end
-    if lz == 0 then cd[skey(cx, sy, cz - 1)] = true elseif lz == 15 then cd[skey(cx, sy, cz + 1)] = true end
-    if ly == 0 and sy > 0 then cd[skey(cx, sy - 1, cz)] = true
-    elseif ly == 15 and sy < W.SECTIONS - 1 then cd[skey(cx, sy + 1, cz)] = true end
+    local cd,pending=W.colDirty,W.seasonCollider
+    local function mark(a,b,c)
+        local key=skey(a,b,c)
+        if deadline and not cd[key] then
+            if W.chunk(a,c) then pending[key]=pending[key] or deadline end
+        else
+            pending[key],cd[key]=nil,true
+        end
+    end
+    mark(cx,sy,cz)
+    if lx==0 then mark(cx-1,sy,cz) elseif lx==15 then mark(cx+1,sy,cz) end
+    if lz==0 then mark(cx,sy,cz-1) elseif lz==15 then mark(cx,sy,cz+1) end
+    if ly==0 and sy>0 then mark(cx,sy-1,cz)
+    elseif ly==15 and sy<W.SECTIONS-1 then mark(cx,sy+1,cz) end
 end
 
-function W.setId(x, y, z, id)
+-- Invalidate only columns which have been queried by the precipitation renderer.
+-- Light-only writes use setRaw and leave this cache alone.
+local function precipChanged(x,y,z,seasonal)
+    local c = W.chunk(x // 16, z // 16)
+    if not c or not c.precipitation then return end
+    local i = (x & 15) + 16 * (z & 15)
+    local roof=c.precipitation[i]
+    if roof==nil or roof and roof.blockY>y then return end
+    c.precipitation[i]=nil
+    if seasonal then
+        c.precipSeason=(c.precipSeason or 0)+1
+    else
+        c.precipVersion=(c.precipVersion or 0)+1
+    end
+end
+
+function W.setId(x, y, z, id, seasonal, collisionDeadline)
     local v = W.raw(x, y, z)
     if v == nil then return false end
-    colMark(x, y, z)
+    local prev=v & ID_MASK
+    if not ((prev==0 or prev==11) and (id==0 or id==11)) then colMark(x,y,z,collisionDeadline) end
     -- Новый блок — с чистыми метаданными (ориентация старого ему не нужна).
-    return W.setRaw(x, y, z, (v & ~(ID_MASK | META_MASK)) | id)
+    local ok = W.setRaw(x, y, z, (v & ~(ID_MASK | META_MASK)) | id)
+    if ok and ((v & ID_MASK) ~= id or (v & META_MASK) ~= 0) then
+        precipChanged(x,y,z,seasonal)
+        if W.onBlockChanged then W.onBlockChanged(x,y,z,v & ID_MASK,id) end
+    end
+    return ok
 end
 
 W.META_SHIFT = META_SHIFT
@@ -128,11 +181,17 @@ function W.meta(x, y, z)
     return (v >> META_SHIFT) & 15
 end
 
-function W.setMeta(x, y, z, m)
+function W.setMeta(x, y, z, m, seasonal, collisionDeadline)
     local v = W.raw(x, y, z)
     if v == nil then return false end
-    colMark(x, y, z)
-    return W.setRaw(x, y, z, (v & ~META_MASK) | ((m & 15) << META_SHIFT))
+    if (v & ID_MASK) ~= 11 then colMark(x,y,z,collisionDeadline) end
+    local ok = W.setRaw(x, y, z, (v & ~META_MASK) | ((m & 15) << META_SHIFT))
+    if ok and ((v >> META_SHIFT) & 15) ~= (m & 15) then
+        local id=v & ID_MASK
+        if id~=11 then precipChanged(x,y,z,seasonal) end
+        if W.onBlockChanged then W.onBlockChanged(x,y,z,id,id) end
+    end
+    return ok
 end
 
 function W.sky(x, y, z)
@@ -155,12 +214,20 @@ function W.setLight(x, y, z, sky, blk)
 end
 
 -- Пометить секцию (и соседей, если клетка на её границе) на пересборку меша.
-function W.markDirty(x, y, z)
+function W.markDirty(x,y,z,seasonDeadline)
     local cx, cz, sy = x // 16, z // 16, y >> 4
     local lx, ly, lz = x & 15, y & 15, z & 15
     local function mark(a, b, c)
         if b < 0 or b >= W.SECTIONS then return end
-        if W.chunks[ckey(a, c)] then W.dirty[skey(a, b, c)] = true end
+        if W.chunks[ckey(a,c)] then
+            local key=skey(a,b,c)
+            if seasonDeadline and not W.dirty[key] then
+                W.seasonMesh[key]=W.seasonMesh[key] or seasonDeadline
+            else
+                W.seasonMesh[key]=nil
+                W.dirty[key]=true
+            end
+        end
     end
     mark(cx, sy, cz)
     if lx == 0 then mark(cx - 1, sy, cz) elseif lx == 15 then mark(cx + 1, sy, cz) end
@@ -179,7 +246,7 @@ function W.surface(x, z)
     if not c then return -1 end
     for y = (c.top + 1) * 16 - 1, 0, -1 do
         local id = W.get(x, y, z)
-        if id ~= 0 and id ~= 22 and id ~= 23 and id ~= 24 and id ~= 20 then return y end
+        if id ~= 0 and id ~= 22 and id ~= 23 and id ~= 24 and id ~= 20 and id ~= 215 then return y end
     end
     return -1
 end

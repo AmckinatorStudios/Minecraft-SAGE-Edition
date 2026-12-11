@@ -125,9 +125,14 @@ function Col.geometry(cx, sy, cz)
                     elseif B.drawKind[id] ~= 4 then
                         local meta = W.meta(x, y, z)
                         local b = Bo.selected(id, meta, x, y, z)
-                        if b then addBox(sel.P, sel.N, sel.I, x + b[1], y + b[2], z + b[3], x + b[4], y + b[5], z + b[6]) end
+                        if b and not Bo.isCompound(id) then addBox(sel.P, sel.N, sel.I, x + b[1], y + b[2], z + b[3], x + b[4], y + b[5], z + b[6]) end
                         for _, cb in ipairs(Bo.collision(id, meta, x, y, z)) do
                             addBox(shp.P, shp.N, shp.I, x + cb[1], y + cb[2], z + cb[3], x + cb[4], y + cb[5], z + cb[6])
+                        end
+                        if Bo.isCompound(id) then
+                            for _,cb in ipairs(Bo.pickBoxes(id,meta,x,y,z)) do
+                                addBox(sel.P,sel.N,sel.I,x+cb[1],y+cb[2],z+cb[3],x+cb[4],y+cb[5],z+cb[6])
+                            end
                         end
                     end
                 end

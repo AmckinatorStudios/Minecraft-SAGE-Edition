@@ -14,6 +14,8 @@
 local B = require "blocks"
 local W = require "world"
 local R = require "crafting"
+local Resident=require "resident"
+local live=Resident.new(Resident.generated)
 
 local F = {}
 
@@ -31,11 +33,33 @@ function F.at(x, y, z)
     if not f then
         f = {x = x, y = y, z = z, slots = {}, burn = 0, burnMax = 0, cook = 0}
         F.list[k] = f
+        live:set(k,x,z,f)
     end
     return f
 end
 
 function F.isFurnace(id) return id == OFF or id == ON end
+
+-- Rates in tenths, so whole-number totals do not gain a rounding chance
+-- from binary floating-point error.
+local XP_RATES = {
+    [B.byName.iron_ingot.id]=7, [B.byName.gold_ingot.id]=10,
+    [B.byName.stone.id]=1, [B.byName.glass.id]=1,
+}
+
+function F.resultExperience(id,n,random)
+    local xp=(XP_RATES[id] or 0)*n
+    local fraction=xp%10
+    return xp//10 + (fraction>0 and (random or math.random)()<fraction/10 and 1 or 0)
+end
+
+function F.takeExperience(id,n)
+    if n<=0 then return end
+    local xp=F.resultExperience(id,n)
+    if xp<=0 then return end
+    local pos=require("player").pos
+    require("experience").spawn(pos.x,pos.y+.5,pos.z+.5,xp)
+end
 
 local function canSmelt(f)
     local input = f.slots[1]
@@ -60,7 +84,7 @@ function F.update(dt)
     -- По снимку ключей: смена горящей/холодной печи ставит блок, а это может
     -- менять список печей посреди обхода.
     local ks = {}
-    for k in pairs(F.list) do ks[#ks + 1] = k end
+    for k in pairs(live.active) do ks[#ks + 1] = k end
     for _, k in ipairs(ks) do
         local f = F.list[k]
         if not f then goto continue end
@@ -68,6 +92,7 @@ function F.update(dt)
         local loaded = W.chunk(f.x // 16, f.z // 16) ~= nil
         if loaded and not F.isFurnace(id) then
             F.list[k] = nil                      -- печь сломали
+            live:erase(k)
         elseif loaded then
             local wasBurning = f.burn > 0
             if f.burn > 0 then f.burn = math.max(0, f.burn - dt) end
@@ -121,6 +146,7 @@ function F.broken(x, y, z)
         if s then Drops.spawn(s.id, s.n, x + 0.5, y + 0.5, z + 0.5) end
     end
     F.list[k] = nil
+    live:erase(k)
 end
 
 -- Для сохранения: только печи, где что-то есть или горит.
@@ -141,6 +167,7 @@ end
 
 function F.load(data)
     F.list = {}
+    live:clear()
     for _, d in ipairs(data or {}) do
         local f = F.at(d.x, d.y, d.z)
         for i = 1, 3 do

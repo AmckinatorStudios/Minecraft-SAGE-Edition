@@ -34,11 +34,11 @@ local VARIANTS = {
 -- Материал звука блока (как Block.stepSound в 1.7.10). Чего нет в таблице —
 -- камень. Земля в Minecraft звучит гравием — это не опечатка.
 local KIND = {
-    grass = "grass", leaves = "grass", birch_leaves = "grass", tallgrass = "grass",
+    grass = "grass", grass_path = "grass", leaves = "grass", birch_leaves = "grass", tallgrass = "grass",
     rose = "grass", dandelion = "grass",
     dirt = "gravel", gravel = "gravel", clay = "gravel", farmland = "gravel", wheat_crop = "grass",
     sand = "sand",
-    snow = "snow",
+    snow = "snow", snow_layer = "snow",
     planks = "wood", log = "wood", birch_log = "wood", birch_planks = "wood",
     crafting_table = "wood", bookshelf = "wood", pumpkin = "wood", torch = "wood", chest = "wood",
     wool = "cloth", red_wool = "cloth", blue_wool = "cloth", yellow_wool = "cloth",
@@ -50,7 +50,8 @@ local PITCH = {iron_block = 1.5, gold_block = 1.5, diamond_block = 1.5}
 local function info(id)
     local d = B.byId[id]
     if not d or id == 0 or B.drawKind[id] == 4 then return nil end
-    return KIND[d.name] or "stone", PITCH[d.name] or 1.0
+    local n=d.base or d.name
+    return KIND[n] or "stone", PITCH[n] or 1.0
 end
 
 local function file(group, kind)
@@ -144,6 +145,8 @@ end
 -- и категория громкости (шина движка: master × категория). Игра зовёт событие
 -- по имени, как World.playSoundEffect, а не файл напрямую.
 local EVENTS = {
+    ["entity.experience_orb.pickup"] = {"random/orb", 0, "player"},
+    ["entity.player.levelup"] = {"random/levelup", 0, "player"},
     ["random.chestopen"]   = {"random/chestopen", 0, "block"},
     ["random.chestclosed"] = {"random/chestclosed", 0, "block"},
     ["mob.pig.say"]        = {"mob/pig/say", 3, "neutral"},
@@ -153,6 +156,7 @@ local EVENTS = {
     ["step.gravel"]        = {"step/gravel", 4, "neutral"},
     ["dig.grass"]          = {"dig/grass", 4, "block"},
     ["dig.gravel"]         = {"dig/gravel", 4, "block"},
+    ["item.shovel.flatten"] = {"item/shovel/flatten", 4, "block"},
     -- Игрок (категория «игроки»): удар — game.player.hurt (damage/hit1–3),
     -- падение — game.player.hurt.fall.small / .big (damage/fallsmall, fallbig;
     -- у набора 1.7.10 большой вариант один — fallbig.ogg).
@@ -197,5 +201,16 @@ end
 -- Сколько вариантов у материала — для проверки, что файлы на месте.
 S.VARIANTS = VARIANTS
 S.kindOf = info
+
+local LIQUID = "assets/sounds/liquid/"
+function S.waterSplash(x,y,z,volume)
+    S.play3d(LIQUID..(rnd(2)==1 and "splash.ogg" or "splash2.ogg"),Vec3(x,y,z),math.max(.08,volume),1+(rnd()-rnd())*.4,"player")
+end
+function S.waterSwim(x,y,z,volume)
+    S.play3d(LIQUID.."swim"..rnd(4)..".ogg",Vec3(x,y,z),volume,1+(rnd()-rnd())*.4,"player")
+end
+function S.waterFlow(x,y,z)
+    S.play3d(LIQUID.."water.ogg",Vec3(x,y,z),.3+rnd()*.25,.5+rnd()*.75,"block")
+end
 
 return S

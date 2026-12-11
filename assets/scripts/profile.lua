@@ -14,7 +14,7 @@
 -- ---------------------------------------------------------------------------
 local Prof = {}
 
-Prof.enabled = true
+Prof.enabled = false
 local sections = {}      -- имя -> {avg, peak, peakAt, frame, calls}
 local order = {}
 local stack = {}
@@ -66,6 +66,7 @@ end
 
 -- Начало кадра (до всех участков) и его конец.
 function Prof.frameBegin()
+    if not Prof.enabled then return end
     frameStart = clock()
     if Prof.engine == nil and profile and profile.set_enabled then
         -- --profile=1 включает и профилировщик движка (как SAGE_PROFILE=1).
@@ -88,6 +89,7 @@ function Prof.engineLines(n)
 end
 
 function Prof.frameEnd(dt)
+    if not Prof.enabled then return end
     now = now + dt
     local ms = (clock() - frameStart) * 1000
     Prof.frameMs = ms

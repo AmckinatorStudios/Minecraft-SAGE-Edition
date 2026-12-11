@@ -8,7 +8,7 @@
 --
 -- СКИНЫ. Скин — картинка 64×64 по развёртке модели (или старая 64×32 —
 -- она переводится в 64×64, как ImageBufferDownload Minecraft 1.8: левые рука
--- и нога — зеркала правых). Встроенный — assets/skins/default.png. Свои
+-- и нога — зеркала правых). Встроенный — assets/skins/steve.png. Свои
 -- скины игрок кладёт в пользовательскую папку игры «skins» (движок:
 -- user_folder, рядом с собранной игрой; в Play-режиме — в папке данных
 -- игры): новые файлы подхватываются на лету. K — следующий скин, выбор —
@@ -18,40 +18,16 @@ local Avatar = {}
 
 local MODEL = "assets/models/player.gltf"
 local obj
-local joints = {}
+local Bind = require "avatarbind"
+local worldParts, worldSkin = {}, nil
+local WORLD_MAT = "assets/materials/avatar_world.sagemat"
+local WORLD_SKIN = "sagecraft_avatar_world_skin"
 local skins = {}
 Avatar.skinIndex = 1
 local phase, amount = 0, 0
 local headYaw = 0
 
--- 64×32 -> 64×64 (ImageBufferDownload.parseUserSkin 1.8): прямоугольники
--- {dx1, dy1, dx2, dy2, sx1, sy1, sx2, sy2}; dx1 > dx2 — зеркально по X.
-local LEGACY = {
-    {24, 48, 20, 52, 4, 16, 8, 20}, {28, 48, 24, 52, 8, 16, 12, 20}, {20, 52, 16, 64, 8, 20, 12, 32},
-    {24, 52, 20, 64, 4, 20, 8, 32}, {28, 52, 24, 64, 0, 20, 4, 32}, {32, 52, 28, 64, 12, 20, 16, 32},
-    {40, 48, 36, 52, 44, 16, 48, 20}, {44, 48, 40, 52, 48, 16, 52, 20}, {36, 52, 32, 64, 48, 20, 52, 32},
-    {40, 52, 36, 64, 44, 20, 48, 32}, {44, 52, 40, 64, 40, 20, 44, 32}, {48, 52, 44, 64, 52, 20, 56, 32},
-}
-local function upgradeLegacy(src, name)
-    local out = texture(name, 64, 64)
-    -- Строки холста — снизу вверх: строка картинки r — y = высота − 1 − r.
-    local function getP(x, r) return src.get(x, 31 - r) end
-    local function setP(x, r, c) out.set(x, 63 - r, c) end
-    for r = 0, 63 do
-        for x = 0, 63 do setP(x, r, r < 32 and getP(x, r) or Vec4(0, 0, 0, 0)) end
-    end
-    for _, q in ipairs(LEGACY) do
-        local dx1, dy1, dx2, dy2, sx1, sy1 = q[1], q[2], q[3], q[4], q[5], q[6]
-        local w, h = math.abs(dx2 - dx1), dy2 - dy1
-        for yy = 0, h - 1 do
-            for xx = 0, w - 1 do
-                local dx = dx1 < dx2 and dx1 + xx or dx1 - 1 - xx
-                setP(dx, dy1 + yy, getP(sx1 + xx, sy1 + yy))
-            end
-        end
-    end
-    return out
-end
+local Skin=require "avatarskin"
 
 -- Добавить скин из файла path (key — как его помнить; title — подпись).
 local function addSkin(path, key, title, stamp)
@@ -61,13 +37,14 @@ local function addSkin(path, key, title, stamp)
         if ok and tex then log("Skin skipped (needs 64x64 or 64x32): " .. path) end
         return
     end
-    if tex.height == 32 then
+    local legacy=tex.height==32
+    if legacy then
         name = name .. ":64"
-        tex = upgradeLegacy(tex, name)
+        tex = Skin.normalize(tex, name)
     end
     tex.nearest = true
     tex.apply()
-    skins[#skins + 1] = {path = path, key = key, name = name, title = title}
+    skins[#skins + 1] = {path = path, key = key, name = name, title = title, pixels = tex, legacy = legacy}
 end
 
 local function hasUserFolder()
@@ -78,10 +55,28 @@ local function loadSkins()
     skins = {}
     local arg = LaunchArg("skin")
     if arg and arg ~= "" then addSkin(arg, arg, arg:match("([^/\\]+)$") or arg) end
-    addSkin("assets/skins/default.png", "assets/skins/default.png", "Default")
+    addSkin("assets/skins/steve.png", "assets/skins/steve.png", "Steve")
     if hasUserFolder() then
         for _, f in ipairs(user_folder.list("skins")) do
-            addSkin(f.path, "user:" .. f.relative, f.name:gsub("%.[^.]+$", ""), math.floor(f.modified))
+            -- Suppress only an identical leftover copy of the bundled Steve,
+            -- not an edited/custom Steve. The old key falls back to the default.
+            local bundledCopy = false
+            if f.name:lower()=="steve.png" then
+                local ok,same=pcall(function()
+                    local a=texture.load("assets/skins/steve.png","sagecraft_steve_compare")
+                    local b=texture.load(f.path,"sagecraft_user_steve_compare:"..math.floor(f.modified))
+                    if not a or not b or a.width~=b.width or a.height~=b.height then return false end
+                    for y=0,a.height-1 do for x=0,a.width-1 do
+                        local p,q=a.get(x,y),b.get(x,y)
+                        if p.x~=q.x or p.y~=q.y or p.z~=q.z or p.w~=q.w then return false end
+                    end end
+                    return true
+                end)
+                bundledCopy=ok and same
+            end
+            if not bundledCopy then
+                addSkin(f.path, "user:" .. f.relative, f.name:gsub("%.[^.]+$", ""), math.floor(f.modified))
+            end
         end
         user_folder.changed("skins")   -- отпечаток «как сейчас»: дальше — только новые правки
     end
@@ -127,23 +122,21 @@ function Avatar.watchSkins(dt)
 end
 
 function Avatar.applySkin()
-    if LaunchFlag("fileskin") then return end   -- проверка: материал из самого файла модели
     local s = skins[Avatar.skinIndex]
     if not s or not obj then return end
+    worldSkin = worldSkin or texture(WORLD_SKIN, 64, 64)
+    worldSkin.nearest = true
+    for y = 0, 63 do for x = 0, 63 do
+        worldSkin.set(x, y, s.pixels.get(x,y))
+    end end
+    worldSkin.apply()
+    for _, part in pairs(worldParts) do SetMaterial(part, WORLD_MAT) end
+
+    -- Only the hand and inventory preview have independent lighting.
     local mat = "sagecraft_skin_" .. Avatar.skinIndex
-    -- Без освещения движка: яркость модели — свет клетки, где стоит игрок
-    -- (тот же, что у блоков вокруг), её задаёт Avatar.update цветом материала.
     material(mat, {texture = s.name, nearest = true, cutoff = 0.05, double_sided = true, unlit = true})
     Avatar.material = mat
-    local parts = SubmeshCount(obj)
-    if parts and parts > 0 then
-        for i = 0, parts - 1 do SetSubmeshMaterial(obj, i, mat) end
-    end
-    SetMaterial(obj, mat)
-    require("hand").setMaterial(mat)
-    -- Превью в рюкзаке — свой материал: ровный свет, а не свет клетки.
-    -- Без освещения движка: студийный свет с тонокоррекцией делал скин
-    -- пересвеченным и контрастным — цвета картинки теперь как есть.
+    require("hand").setMaterial(mat,s.legacy)
     material("sagecraft_skin_preview", {texture = s.name, nearest = true, cutoff = 0.05, double_sided = true, unlit = true})
     if Avatar.previewObj then SetMaterial(Avatar.previewObj, "sagecraft_skin_preview") end
     Avatar.skinPath = s.key
@@ -157,33 +150,49 @@ local applySkin = Avatar.applySkin
 -- оригинала рисует существо: 30 пикселей интерфейса на блок, ноги — в точке
 -- (51, 75) окна. Кадр — прямоугольник окна PREVIEW_RECT; текстура — по
 -- пикселю экрана на пиксель (масштаб окна U.WIN), без растяжения.
-local PREVIEW_AT = Vec3(0, -400, 0)
+-- Keep the UI studio outside the 500-block sky mesh and the playable world.
+-- The render texture draws scene meshes as well as the studio model.
+local PREVIEW_DISTANCE = 2048
+local PREVIEW_GUARD = 1024
+local previewY = -PREVIEW_DISTANCE
 local PREVIEW_SCALE = 30
 Avatar.PREVIEW_RECT = {21, 5, 60, 80}          -- x, y, ширина, высота в пикселях окна
 Avatar.PREVIEW_FEET = {51, 75}
 Avatar.previewTexture = "sagecraft_preview"
 local previewCam
+local previewFactor
+local previewCenterOffset
+local function pixelsPerUnit()
+    local viewportScale = GetUIPixelScale and GetUIPixelScale() or 2
+    return math.max(1, math.floor(require("ui").WIN * viewportScale + 0.5))
+end
+
+local function syncPreviewResolution()
+    local factor = pixelsPerUnit()
+    if factor == previewFactor then return end
+    previewFactor = factor
+    local r = Avatar.PREVIEW_RECT
+    AddRenderTexture(previewCam, {width = r[3] * factor, height = r[4] * factor})
+end
 local previewJoints = {}
-local previewHeld, previewHeldKey
+local previewPivots, previewItems = {}, {}
 
 local function initPreview()
     local o = SpawnObject("Preview Model")
-    o.Transform.Position = PREVIEW_AT
+    o.Transform.Position = Vec3(0, previewY, 0)
     AddAnimatedModel(o, MODEL)
     Avatar.previewObj = o
-    previewHeld = SpawnObject("Preview Held Item")
-    previewHeld:SetParent(o)
-    previewHeld.Transform.Scale = Vec3(0.0001, 0.0001, 0.0001)
     previewCam = SpawnObject("Preview Camera")
     local r, f = Avatar.PREVIEW_RECT, Avatar.PREVIEW_FEET
     -- Центр кадра над ногами: (центр − ноги) пикселей окна / 30 блоков.
-    local up = (f[2] - (r[2] + r[4] / 2)) / PREVIEW_SCALE
-    local S = require("ui").WIN
+    previewCenterOffset = (f[2] - (r[2] + r[4] / 2)) / PREVIEW_SCALE
     -- Модель смотрит на −Z: камера стоит перед ней.
-    previewCam.Transform.Position = Vec3(PREVIEW_AT.x, PREVIEW_AT.y + up, PREVIEW_AT.z - 10)
-    AddRenderTexture(previewCam, {name = Avatar.previewTexture, width = r[3] * S, height = r[4] * S,
+    previewCam.Transform.Position = Vec3(0, previewY + previewCenterOffset, -10)
+    previewFactor = pixelsPerUnit()
+    AddRenderTexture(previewCam, {name = Avatar.previewTexture,
+                                  width = r[3] * previewFactor, height = r[4] * previewFactor,
                                   ortho = true, size = r[4] / 2 / PREVIEW_SCALE, near = 0.1, far = 30,
-                                  look = Vec3(PREVIEW_AT.x, PREVIEW_AT.y + up, PREVIEW_AT.z),
+                                  look = Vec3(0, previewY + previewCenterOffset, 0),
                                   -- RenderHelper.enableStandardItemLighting: свет спереди-сверху.
                                   studio = true, ambient = 0.6, lightIntensity = 1.4, lightDir = Vec3(-0.3, -0.5, 1),
                                   continuous = false, clear = Vec4(0, 0, 0, 0)})
@@ -191,7 +200,37 @@ end
 
 function Avatar.setPreview(on)
     Avatar.previewOn = on
-    if previewCam then AddRenderTexture(previewCam, {continuous = on}) end
+    if previewCam then
+        if on then syncPreviewResolution() end
+        AddRenderTexture(previewCam, {update = on and "continuous" or "demand"})
+    end
+end
+
+-- The stock model is rigid per limb. Keep its exact boxes, UVs and
+-- pivots, but use the same world-mesh renderer as mobs for voxel lighting.
+local function makeWorldPart(name, geometry)
+    local p, n, uv, ix = {}, {}, {}, {}
+    for i = 2, #geometry do
+        local q = geometry[i]
+        local k = #p // 3
+        for v=0,3 do
+            for axis=1,3 do
+                p[#p+1] = q[3 + v*3 + axis]
+                n[#n+1] = q[axis]
+            end
+            uv[#uv+1] = q[16 + 2*(v%2)]
+            uv[#uv+1] = 1 - q[17 + 2*(v//2)]
+        end
+        for _, j in ipairs({1,3,2,3,4,2}) do ix[#ix+1] = k+j end
+    end
+    local part = SpawnObject("Player " .. name)
+    part:SetParent(obj)
+    local m = mesh()
+    m.arrays{position=p,normal=n,uv=uv,index=ix}
+    m.apply(part)
+    local r = part:GetRenderer()
+    if r then r.CastShadows = false; r.Layer = "avatar_hidden" end
+    return part
 end
 
 function Avatar.init(playerObj)
@@ -201,7 +240,7 @@ function Avatar.init(playerObj)
     -- Лицо модели — на −Z (грань с лицом в развёртке), туда же смотрит
     -- игрок и камера движка: поворачивать не нужно.
     obj.Transform.Rotation = Vec3(0, 0, 0)
-    AddAnimatedModel(obj, MODEL)
+    for name, geometry in pairs(Bind) do worldParts[name] = makeWorldPart(name, geometry) end
     initPreview()
     loadSkins()
     -- Выбор — общий для всех миров (настройки), у старых сохранений — свой.
@@ -233,39 +272,24 @@ end
 local M = require "mat"
 local Anim = require "anim"
 local B = require "blocks"
+local Held = require "avatarheld"
 local PI = math.pi
 local sin, cos, sqrt = math.sin, math.cos, math.sqrt
 
--- Номер кости. Модель грузится не сразу (асинхронно): пока её нет, номер
--- −1, и его надо спросить снова, а не запомнить навсегда.
+-- ModelBiped angles are shared with the inventory preview.
 local JOINTS = {"Head", "Body", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Waist"}
-local function resolveJoints()
-    if joints.ready then return true end
-    local ok = true
-    for _, name in ipairs(JOINTS) do
-        joints[name] = JointIndex(obj, name)
-        if joints[name] < 0 then ok = false end
-    end
-    joints.ready = ok
-    return ok
-end
-
-local function pose(name, x, y, z)
-    local j = joints[name]
-    if not j or j < 0 then return end
+local function posePart(name, x, y, z, dx, dy, dz)
+    local part, bind = worldParts[name], Bind[name][1]
     local ex, ey, ez = M.eulerOf(M.modelRotation(-x, -y, z))
-    SetJointRotation(obj, j, ex, ey, ez)
-end
-
--- Точка вращения кости: сдвиг от её места в модели, в пикселях Minecraft.
-local function shift(name, dx, dy, dz)
-    local j = joints[name]
-    if j and j >= 0 then SetJointOffset(obj, j, -dx / 16, -dy / 16, dz / 16) end
+    part.Transform.Position = Vec3(bind[1] - (dx or 0)/16, bind[2] - (dy or 0)/16, bind[3] + (dz or 0)/16)
+    part.Transform.Rotation = Vec3(ex, ey, ez)
 end
 
 -- Как держит предмет: 0 — ничего, 1 — предмет, 3 — защита (heldItemRight).
 -- aim — лук натянут (aimedBow).
-local function bipedAngles(limb, amount, age, headYaw, headPitch, sw, sneak, held, aim)
+local function bipedAngles(limb, amount, age, headYaw, headPitch, sw, sneak, held, aim, heldLeft, swLeft)
+    heldLeft,swLeft=heldLeft or 0,swLeft or 0
+    if aim==true then aim="main" end
     local a = {}
     a.headY, a.headX = math.rad(headYaw), math.rad(headPitch)
     a.rArmX = cos(limb * 0.6662 + PI) * 2 * amount * 0.5
@@ -273,22 +297,26 @@ local function bipedAngles(limb, amount, age, headYaw, headPitch, sw, sneak, hel
     a.rArmZ, a.lArmZ = 0, 0
     a.rLegX = cos(limb * 0.6662) * 1.4 * amount
     a.lLegX = cos(limb * 0.6662 + PI) * 1.4 * amount
-    if held ~= 0 then a.rArmX = a.rArmX * 0.5 - PI / 10 * held end
-    a.rArmY, a.lArmY = 0, 0
-    -- Взмах (onGround — доля взмаха 0..1).
-    a.bodyY = sin(sqrt(sw) * PI * 2) * 0.2
+    if held ~= 0 then a.rArmX=a.rArmX*.5-PI/10*held end
+    if heldLeft ~= 0 then a.lArmX=a.lArmX*.5-PI/10*heldLeft end
+    a.rArmY,a.lArmY=held==3 and -PI/6 or 0,heldLeft==3 and PI/6 or 0
+    -- Body yaw follows the swinging side; arms can still finish their own
+    -- six-tick swings independently when two inputs occur close together.
+    a.bodyY=sin(sqrt(math.max(sw,swLeft))*PI*2)*.2*(swLeft>sw and -1 or 1)
     a.rArmPX, a.rArmPZ = -cos(a.bodyY) * 5, sin(a.bodyY) * 5
     a.lArmPX, a.lArmPZ = cos(a.bodyY) * 5, -sin(a.bodyY) * 5
     a.rArmY = a.rArmY + a.bodyY
     a.lArmY = a.lArmY + a.bodyY
     a.lArmX = a.lArmX + a.bodyY
-    local f6 = 1 - sw
-    f6 = f6 * f6; f6 = f6 * f6; f6 = 1 - f6
-    local f7 = sin(f6 * PI)
-    local f8 = sin(sw * PI) * -(a.headX - 0.7) * 0.75
-    a.rArmX = a.rArmX - (f7 * 1.2 + f8)
-    a.rArmY = a.rArmY + a.bodyY * 2
-    a.rArmZ = sin(sw * PI) * -0.4
+    local function swing(prefix,progress)
+        if progress<=0 then return end
+        local angle=1-(1-progress)^4
+        local lift=sin(angle*PI)*1.2-sin(progress*PI)*(a.headX-.7)*.75
+        a[prefix.."X"]=a[prefix.."X"]-lift
+        a[prefix.."Y"]=a[prefix.."Y"]+a.bodyY*2
+        a[prefix.."Z"]=-.4*sin(progress*PI)
+    end
+    swing("rArm",sw);swing("lArm",swLeft)
     -- Присед: тело на 0.5 рад вперёд, руки +0.4, ноги назад и вверх, голова
     -- ниже на пиксель (sneak — доля перехода 0..1).
     a.bodyX = 0.5 * sneak
@@ -304,8 +332,8 @@ local function bipedAngles(limb, amount, age, headYaw, headPitch, sw, sneak, hel
     a.lArmX = a.lArmX - sin(age * 0.067) * 0.05
     if aim then
         a.rArmZ, a.lArmZ = 0, 0
-        a.rArmY = -0.1 + a.headY
-        a.lArmY = 0.1 + a.headY + 0.4
+        a.rArmY = a.headY - .1 - (aim=="off" and .4 or 0)
+        a.lArmY = a.headY + .1 + (aim=="main" and .4 or 0)
         a.rArmX = -PI / 2 + a.headX
         a.lArmX = -PI / 2 + a.headX
         a.rArmZ = a.rArmZ + cos(age * 0.09) * 0.05 + 0.05
@@ -317,145 +345,139 @@ local function bipedAngles(limb, amount, age, headYaw, headPitch, sw, sneak, hel
 end
 Avatar.bipedAngles = bipedAngles
 
--- Предмет в правой руке (RenderPlayer.renderEquippedItems): матрица в модели
--- Minecraft, начиная с точки вращения руки.
-local function heldItemMatrix(a, id, action)
-    local Hand = require "hand"
-    local m = M.identity()
-    -- bipedRightArm.postRender(0.0625)
-    M.translate(m, a.rArmPX / 16, 2 / 16, a.rArmPZ / 16)
-    M.rotate(m, math.deg(a.rArmZ), 0, 0, 1)
-    M.rotate(m, math.deg(a.rArmY), 0, 1, 0)
-    M.rotate(m, math.deg(a.rArmX), 1, 0, 0)
-    M.translate(m, -0.0625, 0.4375, 0.0625)
-    local d = B.byId[id]
-    if Hand.isCube(id) then
-        local f2 = 0.5 * 0.75
-        M.translate(m, 0, 0.1875, -0.3125)
-        M.rotate(m, 20, 1, 0, 0)
-        M.rotate(m, 45, 0, 1, 0)
-        M.scale(m, -f2, -f2, f2)
-    elseif d.bow then
-        local f2 = 0.625
-        M.translate(m, 0, 0.125, 0.3125)
-        M.rotate(m, -20, 0, 1, 0)
-        M.scale(m, f2, -f2, f2)
-        M.rotate(m, -100, 1, 0, 0)
-        M.rotate(m, 45, 0, 1, 0)
-    elseif d.full3d then
-        local f2 = 0.625
-        if action == "block" then
-            M.translate(m, 0.05, 0, -0.1)
-            M.rotate(m, -50, 0, 1, 0)
-            M.rotate(m, -10, 1, 0, 0)
-            M.rotate(m, -60, 0, 0, 1)
-        end
-        M.translate(m, 0, 0.1875, 0)
-        M.scale(m, f2, -f2, f2)
-        M.rotate(m, -100, 1, 0, 0)
-        M.rotate(m, 45, 0, 1, 0)
-    else
-        local f2 = 0.375
-        M.translate(m, 0.25, 0.1875, -0.1875)
-        M.scale(m, f2)
-        M.rotate(m, 60, 0, 0, 1)
-        M.rotate(m, -90, 1, 0, 0)
-        M.rotate(m, 20, 0, 0, 1)
+-- World items live under their respective limb. The inventory avatar uses
+-- skinned joint offsets; its attachment pivots reproduce those same local
+-- bind transforms, not screen coordinates or the other hand's matrix.
+local sides={"main","off"}
+local armName={main="Right Arm",off="Left Arm"}
+local worldItems={}
+local hideScale=Vec3(.0001,.0001,.0001)
+local function itemState(items,side,parent,tag)
+    if items[side] then return items[side] end
+    local o=SpawnObject(tag.." "..armName[side].." Item")
+    o:SetParent(parent)
+    o.Transform.Scale=hideScale
+    local state={obj=o}
+    items[side]=state
+    return state
+end
+local function hideItem(state)
+    if not state or not state.visible then return end
+    state.obj:GetRenderer().Layer="avatar_hidden"
+    state.obj.Transform.Scale=hideScale
+    state.visible=false
+end
+local function activeUse(side,id)
+    local u=side=="off" and Anim.offUse or side=="main" and Anim.use or nil
+    if u and u.id==id then return u end
+end
+local function setHeld(state,id,side,sneak,u,inPreview)
+    if id==0 then hideItem(state); return end
+    local Hand=require "hand"
+    local want=id
+    if u and u.action=="bow" and B.byId[id].bow then
+        local j=u.max-u.count
+        want=j>=18 and B.byName.bow_pulling_2.id or j>=13 and B.byName.bow_pulling_1.id
+            or j>0 and B.byName.bow_pulling_0.id or id
     end
-    Hand.itemTransform(m, id)
-    -- Из модели Minecraft в модель игры: начало — на высоте 1.5 (24 пикселя),
-    -- оси X и Y наоборот.
-    local base = M.identity()
-    M.translate(base, 0, 1.5, 0)
-    M.scale(base, -1, -1, 1)
-    return M.mul(base, m)
+    local key=Hand.meshKey(want)
+    if state.key~=key then
+        Hand.setItemMesh(state.obj,want)
+        state.key=key
+        state.obj:GetRenderer().CastShadows=false
+    end
+    state.obj:GetRenderer().Layer="default"
+    state.visible=true
+    M.applyTo(state.obj,Held.matrix(id,side,sneak))
+    local sky,block=Avatar._sky or 15,Avatar._block or 0
+    if inPreview then sky,block=15,0 end
+    require("lightmap").applyLevels(state.obj,sky,block)
+end
+local function poseFlags(held,u)
+    return held==0 and 0 or u and u.action=="block" and 3 or 1
+end
+local function bowHand(main,off)
+    return main and main.action=="bow" and "main" or off and off.action=="bow" and "off" or nil
+end
+local function poseHeld(limb,strength,yaw,pitch,main,off,mu,ou)
+    local _,_,leftSwing=Anim.offPose()
+    return bipedAngles(limb,strength,Anim.age(),yaw,pitch,Anim.swingProgress(),Anim.sneak,
+        poseFlags(main,mu),bowHand(mu,ou),poseFlags(off,ou),leftSwing)
 end
 
-local heldObj, heldKey
-
--- Свет модели — цвет световой карты (lightmap.lua) при уровнях клетки, где
--- она стоит (Entity.getBrightnessForRender: ноги + рост 1.8 × 0.66). Каждый
--- кадр и без ступенек округления: карта сама плавно меняется со временем
--- суток, погодой и мерцанием факелов. Тот же материал у рук от первого лица.
+-- World objects use the shader lightmap; the first-person hand keeps
+-- its camera-local material (no world fog or red hurt tint).
 function Avatar.light(P, red)
     if not Avatar.material then return end
     local Light = require "lightmap"
-    local s, b = Light.levels(P.pos.x, P.pos.y + 1.8 * 0.66, P.pos.z)
+    local x, y, z = P.viewPosition()
+    local s, b = Light.levels(x, y + P.HEIGHT * 0.66, z)
+    if red ~= Avatar._hurt then
+        Avatar._hurt = red
+        SetMaterialParam(WORLD_MAT, "uTint", red and Vec3(1,.3185,.3185) or Vec3(1,1,1))
+    end
+    if s ~= Avatar._sky or b ~= Avatar._block then
+        Avatar._sky, Avatar._block = s, b
+        for _, part in pairs(worldParts) do Light.applyLevels(part, s, b) end
+    end
     local r, g, bl = Light.at(s, b)
-    -- Удар (RendererLivingEntity, hurtTime > 0): модель красная — поверх неё
-    -- красный с альфой 0.4: зелёный и синий ×0.6. Только от третьего лица:
-    -- у руки от первого лица (тот же материал) красного нет.
-    if red then g, bl = g * 0.6, bl * 0.6 end
     if r ~= Avatar._lr or g ~= Avatar._lg or bl ~= Avatar._lb then
         Avatar._lr, Avatar._lg, Avatar._lb = r, g, bl
-        material.Set(Avatar.material, "albedo", Vec3(r, g, bl))
+        -- Same RGBA8 lightmap transfer as the world textures (sRGB to linear).
+        local function lin(c) return c <= .04045 and c / 12.92 or ((c+.055)/1.055)^2.4 end
+        material.Set(Avatar.material, "albedo", Vec3(lin(r), lin(g), lin(bl)))
     end
-    if heldObj then Light.applyLevels(heldObj, s, b) end
 end
 
 -- visible — вид от третьего лица; heldId — что в руке.
-function Avatar.update(dt, P, visible, heldId)
+function Avatar.update(dt, P, visible, heldId, offId)
     if not obj then return end
     Avatar.watchSkins(dt)
-    Avatar.light(P, visible and require("hurt").red())   -- и без вида от третьего лица: этот материал у рук от первого лица
-    obj.Transform.Scale = visible and Vec3(1, 1, 1) or Vec3(0.0001, 0.0001, 0.0001)
-    if not heldObj then
-        heldObj = SpawnObject("Held Item")
-        heldObj:SetParent(obj)
+    Avatar.light(P, visible and require("hurt").red() or false)
+    if visible ~= Avatar._worldVisible then
+        Avatar._worldVisible = visible
+        for _, part in pairs(worldParts) do
+            part:GetRenderer().Layer = visible and "default" or "avatar_hidden"
+        end
     end
+    obj.Transform.Scale = visible and Vec3(1, 1, 1) or Vec3(0.0001, 0.0001, 0.0001)
     -- Тень игрока (RenderPlayer: shadowSize 0.5) — только когда модель видна.
     local Sh = require "shadows"
     Avatar.shadow = Avatar.shadow or Sh.new("Player Shadow")
     if not visible then
-        heldObj.Transform.Scale = Vec3(0.0001, 0.0001, 0.0001)
+        for _,state in pairs(worldItems) do hideItem(state) end
         Sh.hide(Avatar.shadow)
         return
     end
-    Sh.place(Avatar.shadow, P.pos.x, P.pos.y, P.pos.z, 0.5, 1, Sh.camera())
+    local sx, sy, sz = P.viewPosition()
+    Sh.place(Avatar.shadow, sx, sy, sz, 0.5, 1, Sh.camera())
 
     -- Тело повёрнуто по renderYawOffset; голова — на разность со взглядом.
     -- Рыскание Minecraft идёт в обратную сторону, наклон вниз — плюс.
     local body = Anim.bodyYaw()
     obj.Transform.Rotation = Vec3(0, body - Anim.viewYaw(), 0)
     local limb, amount = Anim.limbs()
-    local held = heldId or 0
-    local u = Anim.use
-    local action = u and u.id == held and u.action or nil
-    local a = bipedAngles(limb, amount, Anim.age(), -(Anim.viewYaw() - body), -P.pitch,
-                          Anim.swingProgress(), Anim.sneak,
-                          held == 0 and 0 or (action == "block" and 3 or 1), action == "bow")
+    local held,off=heldId or 0,offId or 0
+    local mainUse,offUse=activeUse("main",held),activeUse("off",off)
+    local a=poseHeld(limb,amount,-(Anim.viewYaw()-body),-P.pitch,held,off,mainUse,offUse)
 
-    resolveJoints()
-    pose("Head", a.headX, a.headY, 0)
-    shift("Head", 0, a.headPY, 0)
-    pose("Body", a.bodyX, a.bodyY, 0)
-    pose("Right Arm", a.rArmX, a.rArmY, a.rArmZ)
-    pose("Left Arm", a.lArmX, a.lArmY, a.lArmZ)
-    shift("Right Arm", a.rArmPX + 5, 0, a.rArmPZ)
-    shift("Left Arm", a.lArmPX - 5, 0, a.lArmPZ)
-    pose("Right Leg", a.rLegX, 0, 0)
-    pose("Left Leg", a.lLegX, 0, 0)
-    shift("Right Leg", 0, a.legPY - 12, a.legPZ)
-    shift("Left Leg", 0, a.legPY - 12, a.legPZ)
+    posePart("Head", a.headX, a.headY, 0, 0, a.headPY, 0)
+    posePart("Body", a.bodyX, a.bodyY, 0)
+    posePart("Right Arm", a.rArmX, a.rArmY, a.rArmZ, a.rArmPX + 5, 0, a.rArmPZ)
+    posePart("Left Arm", a.lArmX, a.lArmY, a.lArmZ, a.lArmPX - 5, 0, a.lArmPZ)
+    posePart("Right Leg", a.rLegX, 0, 0, 0, a.legPY - 12, a.legPZ)
+    posePart("Left Leg", a.lLegX, 0, 0, 0, a.legPY - 12, a.legPZ)
     -- Присед поднимает ноги на 3 пикселя модели (rotationPointY 12 -> 9), и
     -- без сдвига всей модели вниз ступни висели над землёй — «игрок в
     -- воздухе». Модель опускается ровно на подъём ног: ступни на блоке.
     obj.Transform.Position = Vec3(0, -(12 - a.legPY) / 16, 0)
 
-    if held == 0 then
-        heldObj.Transform.Scale = Vec3(0.0001, 0.0001, 0.0001)
-        heldKey = nil
-    else
-        local Hand = require "hand"
-        local want = held
-        local d = B.byId[held]
-        if d and d.bow and action == "bow" then
-            local j = Anim.useTicks()
-            want = j >= 18 and B.byName.bow_pulling_2.id or (j > 13 and B.byName.bow_pulling_1.id
-                or (j > 0 and B.byName.bow_pulling_0.id or held))
+    for _,side in ipairs(sides) do
+        local id,u=side=="main" and held or off,side=="main" and mainUse or offUse
+        if side=="main" then u=mainUse end
+        if id~=0 or worldItems[side] then
+            setHeld(itemState(worldItems,side,worldParts[armName[side]],"Player"),id,side,Anim.sneak,u,false)
         end
-        if heldKey ~= Hand.meshKey(want) then heldKey = Hand.meshKey(want); Hand.setItemMesh(heldObj, want) end
-        M.applyTo(heldObj, heldItemMatrix(a, held, action))
     end
 end
 
@@ -467,8 +489,19 @@ end
 -- Остальная поза (руки, ноги, взмах, предмет, присед) — та же, что у модели
 -- в мире: ModelBiped по числам anim.lua. Настоящий игрок не трогается —
 -- у превью своя копия модели.
-function Avatar.updatePreview(P, heldId)
+function Avatar.updatePreview(P, heldId, offId)
     if not Avatar.previewOn or not Avatar.previewObj or not P then return end
+    syncPreviewResolution()
+    -- A flying player can approach the lower studio. Switch both the camera
+    -- and the model to the opposite side before the world sky can enter its frustum.
+    local nextY = math.abs(P.pos.y + PREVIEW_DISTANCE) < PREVIEW_GUARD
+        and PREVIEW_DISTANCE or -PREVIEW_DISTANCE
+    if nextY ~= previewY then
+        previewY = nextY
+        local y = previewY + previewCenterOffset
+        previewCam.Transform.Position = Vec3(0, y, -10)
+        AddRenderTexture(previewCam, {look = Vec3(0, y, 0)})
+    end
     local o = Avatar.previewObj
     local S = require("ui").WIN
     local c, size = ui.cursor(), ui.size()
@@ -484,7 +517,7 @@ function Avatar.updatePreview(P, heldId)
     -- в осях движка: модель смотрит на −Z, к камере; мышь левее — поворот
     -- к левому краю экрана (+X), мышь выше — верх модели уходит от камеры.
     local m = M.identity()
-    M.translate(m, PREVIEW_AT.x, PREVIEW_AT.y, PREVIEW_AT.z)
+    M.translate(m, 0, previewY, 0)
     M.rotate(m, -tilt, 1, 0, 0)
     M.rotate(m, -bodyYaw, 0, 1, 0)
     -- RenderPlayer.preRenderCallback: игрок рисуется в 0.9375 своего размера.
@@ -492,13 +525,10 @@ function Avatar.updatePreview(P, heldId)
     for _, name in ipairs(JOINTS) do
         if (previewJoints[name] or -1) < 0 then previewJoints[name] = JointIndex(o, name) end
     end
-    local held = heldId or 0
-    local u = Anim.use
-    local action = u and u.id == held and u.action or nil
-    local limb, amount = Anim.limbs()
-    local a = bipedAngles(limb, amount, Anim.age(), viewYaw - bodyYaw, pitch,
-                          Anim.swingProgress(), Anim.sneak,
-                          held == 0 and 0 or (action == "block" and 3 or 1), action == "bow")
+    local held,off=heldId or 0,offId or 0
+    local mainUse,offUse=activeUse("main",held),activeUse("off",off)
+    local limb,amount=Anim.limbs()
+    local a=poseHeld(limb,amount,viewYaw-bodyYaw,pitch,held,off,mainUse,offUse)
     local function poseP(name, x, y, z)
         local j = previewJoints[name]
         if not j or j < 0 then return end
@@ -522,18 +552,79 @@ function Avatar.updatePreview(P, heldId)
     shiftP("Left Leg", 0, a.legPY - 12, a.legPZ)
     M.translate(m, 0, -(12 - a.legPY) / 16, 0)
     M.applyTo(o, m)
-    -- Предмет в руке — тот же, что у модели в мире.
-    if held == 0 then
-        previewHeld.Transform.Scale = Vec3(0.0001, 0.0001, 0.0001)
-        previewHeldKey = nil
-    else
-        if previewHeldKey ~= require("hand").meshKey(held) then
-            previewHeldKey = require("hand").meshKey(held)
-            require("hand").setItemMesh(previewHeld, held)
-            previewHeld:GetRenderer().Layer = ""
+    for _,side in ipairs(sides) do
+        local id,u=side=="main" and held or off,offUse
+        if side=="main" then u=mainUse end
+        local name=armName[side]
+        if (id~=0 or previewItems[side]) and (previewJoints[name] or -1)>=0 then
+            local pivot=previewPivots[side]
+            if not pivot then
+                pivot=SpawnObject("Inventory "..name.." Pivot")
+                pivot:SetParent(o)
+                previewPivots[side]=pivot
+            end
+            local r=side=="main"
+            local bind=Bind[name][1]
+            local ex,ey,ez=M.eulerOf(M.modelRotation(r and -a.rArmX or -a.lArmX,
+                r and -a.rArmY or -a.lArmY,r and a.rArmZ or a.lArmZ))
+            local dx=r and a.rArmPX+5 or a.lArmPX-5
+            pivot.Transform.Position=Vec3(bind[1]-dx/16,bind[2],bind[3]+(r and a.rArmPZ or a.lArmPZ)/16)
+            pivot.Transform.Rotation=Vec3(ex,ey,ez)
+            setHeld(itemState(previewItems,side,pivot,"Inventory"),id,side,Anim.sneak,u,true)
         end
-        M.applyTo(previewHeld, heldItemMatrix(a, held, action))
     end
+end
+
+function Avatar.checkHeld(P)
+    local ids={B.byName.stone.id,B.byName.iron_pickaxe.id,B.byName.apple.id}
+    local beforePreview=Avatar.previewOn
+    local near=function(a,b) return math.abs(a-b)<1e-5 end
+    local function localGrip(side,amount)
+        local m=Held.anchor(side,amount)
+        local x,y,z=M.apply(m,0,0,0)
+        assert(near(x,side=="off" and -.0625 or .0625) and near(y,-.625-.2*amount)
+            and near(z,-.125),"grip axes and order")
+    end
+    for _,side in ipairs(sides) do
+        localGrip(side,0);localGrip(side,1)
+        for i,id in ipairs(ids) do
+            local m=Held.matrix(id,side,0)
+            local _,_,_,_,_,_,sx,sy,sz=M.decompose(m)
+            assert(sx>0 and near(sx,sy) and near(sy,sz),"finite positive uniform scale")
+            assert(near(sx,({.375,.85,.55})[i]),"display transform scale")
+        end
+    end
+    local base=bipedAngles(0,0,0,0,0,0,0,0,false,0,0)
+    local dual=bipedAngles(0,0,0,0,0,0,0,1,false,1,0)
+    assert(near(dual.lArmX-base.lArmX,-PI/10) and near(dual.rArmX-base.rArmX,-PI/10),"dual hold pose")
+    local walk=bipedAngles(0,.5,0,0,0,0,0,1,false,1,0)
+    local sprint=bipedAngles(0,1,0,0,0,0,0,1,false,1,0)
+    assert(sprint.rArmX<walk.rArmX and sprint.lArmX>walk.lArmX,"walking and sprinting")
+    local crouch=bipedAngles(0,0,0,0,0,0,1,1,false,1,0)
+    assert(near(crouch.lArmX-dual.lArmX,.4) and near(crouch.rArmX-dual.rArmX,.4),"crouch pose")
+    local hit=bipedAngles(0,0,0,0,0,.21,0,1,false,1,0)
+    local offHit=bipedAngles(0,0,0,0,0,0,0,1,false,1,.21)
+    assert(hit.rArmX<dual.rArmX and near(hit.rArmZ-dual.rArmZ,offHit.lArmZ-dual.lArmZ)
+        and near(hit.bodyY,-offHit.bodyY),"side-specific swing")
+    local aimL=bipedAngles(0,0,0,0,0,0,0,1,"off",1,0)
+    local aimR=bipedAngles(0,0,0,0,0,0,0,1,"main",1,0)
+    assert(near(aimL.lArmX,-PI/2) and near(aimL.lArmY,-aimR.rArmY)
+        and near(aimL.rArmY,-aimR.lArmY),"left and right bow")
+    for _,pair in ipairs({{ids[1],0},{0,ids[1]},{ids[2],0},{0,ids[2]},
+                           {ids[3],0},{0,ids[3]},{ids[1],ids[2]},{ids[3],ids[2]},{0,0}}) do
+        Avatar.update(0,P,true,pair[1],pair[2])
+        Avatar.setPreview(true)
+        Avatar.updatePreview(P,pair[1],pair[2])
+        for _,states in ipairs({worldItems,previewItems}) do
+            for idx,side in ipairs(sides) do
+                assert((states[side] and states[side].visible or false)==(pair[idx]~=0),"draw only occupied hand")
+                if pair[idx]~=0 then assert(states[side].key==require("hand").meshKey(pair[idx]),"wrong mesh on hand") end
+            end
+        end
+    end
+    Avatar.update(0,P,false,0,0)
+    Avatar.setPreview(beforePreview==true)
+    return "AVATARHELDCHECK: PASS 9 combinations in world and preview, transforms, walk, sprint, crouch, swing, bow"
 end
 
 return Avatar

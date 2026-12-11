@@ -2,7 +2,7 @@
   "cull": "none",
   "opacity": 0.99,
   "vertexShader": "assets/shaders/celestial.vert",
-  "fragmentShader": "assets/shaders/celestial.frag",
+  "fragmentShader": "assets/shaders/moon.frag",
   "textures": {
     "uTex": "assets/textures/environment/moon_phases.png"
   },

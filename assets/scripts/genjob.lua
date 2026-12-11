@@ -11,19 +11,26 @@ local W = require "world"
 local G = require "gen"
 
 local J = {}
-local seeded
+local seeded,activeVersion,activeBiome
 
-function J.build(seed, cx, cz)
-    if seeded ~= seed then
-        G.init(seed)
-        seeded = seed
+function J.build(seedText,cx,cz,version,forced,wirePalette)
+    local seed=assert(math.tointeger(tonumber(seedText)),"invalid world seed")
+    version=version or G.LEGACY
+    forced=forced~="" and forced or nil
+    if seeded~=seed or activeVersion~=version or activeBiome~=forced then
+        G.init(seed,version,forced)
+        seeded,activeVersion,activeBiome=seed,version,forced
     end
     local c = W.newChunk(cx, cz)
-    G.generate(c)
+    local columns,stage=G.generate(c)
     W.chunks[W.ckey(cx, cz)] = nil
     local secs = {}
-    for sy = 0, c.top do secs[sy + 1] = c.sec[sy] end
-    return c.top, secs
+    local encode=wirePalette and version>=G.CLASSIC and require("gensection").encode
+    for sy=0,c.top do
+        local sec=c.sec[sy]
+        secs[sy+1]=encode and encode(sec) or sec
+    end
+    return c.top,secs,columns,c.biomeBytes,c.heightMap,stage
 end
 
 return J

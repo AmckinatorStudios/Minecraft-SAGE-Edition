@@ -21,7 +21,7 @@ B.AIR = 0
 -- уровня инструмента блок НИЧЕГО не роняет (руда без кирки).
 local defs = {
     {id = 1,  name = "stone",        title = "Stone",            tex = "stone", hard = 1.5, tool = "pickaxe", need = 1, drop = "cobblestone"},
-    {id = 2,  name = "grass",        title = "Grass Block",              top = "grass_top!", side = "grass_side", bottom = "dirt", hard = 0.6, tool = "shovel", drop = "dirt"},
+    {id = 2,  name = "grass",        title = "Grass Block",              top = "grass_top!", side = "grass_side", snowed = "grass_side_snowed", bottom = "dirt", hard = 0.6, tool = "shovel", drop = "dirt"},
     {id = 3,  name = "dirt",         title = "Dirt",             tex = "dirt", hard = 0.5, tool = "shovel"},
     {id = 4,  name = "cobblestone",  title = "Cobblestone",          tex = "cobblestone", hard = 2.0, tool = "pickaxe", need = 1},
     {id = 5,  name = "planks",       title = "Oak Planks",             tex = "planks_oak", hard = 2.0, tool = "axe"},
@@ -31,7 +31,7 @@ local defs = {
     {id = 9,  name = "gravel",       title = "Gravel",            tex = "gravel", hard = 0.6, tool = "shovel", falls = true, flint = 0.1},
     {id = 10, name = "bedrock",      title = "Bedrock",   tex = "bedrock", hard = -1},
     {id = 11, name = "water",        title = "Water",              tex = "water_still", draw = "liquid", hard = -1, opacityLight = 2, solid = false},
-    {id = 12, name = "glass",        title = "Glass",            tex = "glass", draw = "cutout", hard = 0.3, drop = "none", opacityLight = 0},
+    {id = 12, name = "glass",        title = "Glass",            tex = "glass", draw = "cutout", hard = 0.3, drop = "none", opacityLight = 0, fixtureFaces = 2},
     {id = 13, name = "coal_ore",     title = "Coal Ore",     tex = "coal_ore", hard = 3.0, tool = "pickaxe", need = 1, drop = "coal", xp = {0, 2}},
     {id = 14, name = "iron_ore",     title = "Iron Ore",     tex = "iron_ore", hard = 3.0, tool = "pickaxe", need = 2},
     {id = 15, name = "gold_ore",     title = "Gold Ore",      tex = "gold_ore", hard = 3.0, tool = "pickaxe", need = 3},
@@ -41,6 +41,7 @@ local defs = {
     {id = 19, name = "glowstone",    title = "Glowstone",       tex = "glowstone", hard = 0.3, light = 15},
     {id = 20, name = "torch",        title = "Torch",             tex = "torch_on", draw = "torch", hard = 0, light = 14, solid = false, opacityLight = 0},
     {id = 21, name = "sandstone",    title = "Sandstone",          top = "sandstone_top", side = "sandstone_normal", bottom = "sandstone_bottom", hard = 0.8, tool = "pickaxe", need = 1},
+    {id=215,name="double_grass",title="Double Tall Grass",tex="double_plant_grass_bottom!",top="double_plant_grass_top!",draw="cross",hard=0,solid=false,opacityLight=0,drop="none"},
     {id = 22, name = "tallgrass",    title = "Tall Grass",     tex = "tallgrass!", draw = "cross", hard = 0, solid = false, opacityLight = 0, drop = "none"},
     {id = 23, name = "rose",         title = "Rose",              tex = "flower_rose", draw = "cross", hard = 0, solid = false, opacityLight = 0},
     {id = 24, name = "dandelion",    title = "Dandelion",         tex = "flower_dandelion", draw = "cross", hard = 0, solid = false, opacityLight = 0},
@@ -61,7 +62,7 @@ local defs = {
     {id = 38, name = "yellow_wool",  title = "Yellow Wool",     tex = "wool_colored_yellow", hard = 0.8},
     {id = 39, name = "green_wool",   title = "Green Wool",    tex = "wool_colored_green", hard = 0.8},
     {id = 40, name = "mossy_cobblestone", title = "Mossy Cobblestone", tex = "cobblestone_mossy", hard = 2.0, tool = "pickaxe", need = 1},
-    {id = 41, name = "cactus",       title = "Cactus",            top = "cactus_top", side = "cactus_side", bottom = "cactus_bottom", draw = "cutout", hard = 0.4, inset = 1 / 16, opacityLight = 0},
+    {id = 41, name = "cactus",       title = "Cactus",            top = "cactus_top", side = "cactus_side", bottom = "cactus_bottom", draw = "cutout", hard = 0.4, itemBox = {1/16,0,1/16,15/16,1,15/16}, opacityLight = 0},
     {id = 42, name = "pumpkin",       facing = "pumpkin",      title = "Pumpkin",             top = "pumpkin_top", side = "pumpkin_side", front = "pumpkin_face_off", bottom = "pumpkin_top", hard = 1.0, tool = "axe"},
     {id = 43, name = "coal_block",   title = "Block of Coal",     tex = "coal_block", hard = 5.0, tool = "pickaxe", need = 1},
     {id = 44, name = "iron_block",   title = "Block of Iron",     tex = "iron_block", hard = 5.0, tool = "pickaxe", need = 2},
@@ -72,6 +73,8 @@ local defs = {
     -- Руды 1.7.10: красная пыль (4–5 штук), лазурит (4–8), изумруд (1).
     -- Опыт — случайно в пределах, как в оригинале.
     {id = 48, name = "redstone_ore", title = "Redstone Ore", tex = "redstone_ore", hard = 3.0, tool = "pickaxe", need = 3, drop = "redstone", count = {4, 5}, xp = {1, 5}},
+    {id = 76, name = "lit_redstone_ore", title = "Redstone Ore", tex = "redstone_ore", hard = 3.0, tool = "pickaxe", need = 3,
+     light = 9, drop = "redstone", count = {4, 5}, xp = {1, 5}, item = "redstone_ore", hidden = true},
     {id = 49, name = "lapis_ore",    title = "Lapis Lazuli Ore", tex = "lapis_ore", hard = 3.0, tool = "pickaxe", need = 2, drop = "lapis_lazuli", count = {4, 8}, xp = {2, 5}},
     {id = 50, name = "emerald_ore",  title = "Emerald Ore", tex = "emerald_ore", hard = 3.0, tool = "pickaxe", need = 3, drop = "emerald", xp = {3, 7}},
     -- Сахарный тростник (WorldGenReed): у воды, крестом; из него бумага.
@@ -98,13 +101,13 @@ local defs = {
     -- Дверь (BlockDoor): две половины, метаданные — door.lua; рисуется
     -- мешером по коробке полотна (renderBlockDoor). Не глухая, свет пропускает,
     -- роняет предмет «дверь» (нижняя половина).
-    {id = 70, name = "door_wood",    title = "Wooden Door", tex = "door_wood_lower", upper = "door_wood_upper", draw = "door", hard = 3.0, tool = "axe", solid = false, opacityLight = 0, drop = "wooden_door", item = "wooden_door", hidden = true},
+    {id = 70, name = "door_wood",    title = "Wooden Door", tex = "door_wood_lower", upper = "door_wood_upper", draw = "door", hard = 3.0, tool = "axe", solid = false, materialSolid = true, opacityLight = 0, drop = "wooden_door", item = "wooden_door", hidden = true},
     -- Лестница (BlockLadder): плоская картинка на стене, метаданные — сторона
     -- (ladder.lua), лезут по ней (player.lua).
     {id = 71, name = "ladder",       title = "Ladder", tex = "ladder", draw = "ladder", hard = 0.4, tool = "axe", solid = false, opacityLight = 0},
     -- Люк (BlockTrapDoor): плита 3/16 на боковой грани блока, метаданные —
     -- trapdoor.lua; в инвентаре и в руке — тонкая плита (setBlockBoundsForItemRender).
-    {id = 72, name = "trapdoor",     title = "Trapdoor", tex = "trapdoor", draw = "trapdoor", hard = 3.0, tool = "axe", solid = false, opacityLight = 0, itemBox = {0, 0.40625, 0, 1, 0.59375, 1}},
+    {id = 72, name = "trapdoor",     title = "Trapdoor", tex = "trapdoor", draw = "trapdoor", hard = 3.0, tool = "axe", solid = false, materialSolid = true, opacityLight = 0, itemBox = {0, 0.40625, 0, 1, 0.59375, 1}},
     -- Грядка (BlockFarmland): верх на 15/16 блока, сухая или влажная по
     -- метаданным 0..7 (влажность), бока и низ — земля; столкновение — полный
     -- куб (как у 1.7.10), роняет землю. Свет пропускает (верх читает клетку
@@ -112,10 +115,22 @@ local defs = {
     {id = 73, name = "farmland",     title = "Farmland", top = "farmland_dry", wet = "farmland_wet", side = "dirt", bottom = "dirt", draw = "farmland", hard = 0.6, tool = "shovel", drop = "dirt", opacityLight = 0, itemBox = {0, 0, 0, 1, 0.9375, 1}, hidden = true},
     -- Пшеница (BlockCrops): стадии 0..7 в метаданных, картинка стадии —
     -- четыре плоскости «решёткой» (renderBlockCrops); столкновения нет.
+    {id=209,name="granite",title="Granite",tex="stone_granite",hard=1.5,tool="pickaxe",need=1},
+    {id=210,name="diorite",title="Diorite",tex="stone_diorite",hard=1.5,tool="pickaxe",need=1},
+    {id=211,name="andesite",title="Andesite",tex="stone_andesite",hard=1.5,tool="pickaxe",need=1},
+    {id=212,name="dead_bush",title="Dead Bush",tex="deadbush",draw="cross",hard=0,solid=false,opacityLight=0},
+    {id=213,name="brown_mushroom",title="Brown Mushroom",tex="mushroom_brown",draw="cross",hard=0,solid=false,opacityLight=0},
+    {id=214,name="red_mushroom",title="Red Mushroom",tex="mushroom_red",draw="cross",hard=0,solid=false,opacityLight=0},
+    {id = 208, name = "grass_path", title = "Grass Path", top = "grass_path_top",
+     side = "grass_path_side", bottom = "dirt", draw = "farmland", hard = 0.65,
+     tool = "shovel", drop = "dirt", opacityLight = 0, itemBox = {0,0,0,1,15/16,1}},
     {id = 74, name = "wheat_crop",   title = "Crops", tex = "wheat_stage_7", draw = "crops", hard = 0, solid = false, opacityLight = 0, drop = "none", hidden = true,
      stages = {"wheat_stage_0", "wheat_stage_1", "wheat_stage_2", "wheat_stage_3", "wheat_stage_4", "wheat_stage_5", "wheat_stage_6", "wheat_stage_7"}},
     -- Сундук (BlockChest): рисуется моделью (chest.lua, chestmodel.lua), а не
     -- мешем участка; метаданные — сторона лица 2..5; коробка 14/16 × 14/16.
+    {id = 77, name = "snow_layer", title = "Snow Layer", tex = "snow", draw = "snow_layer", materialSolid = false,
+     hard = 0.1, tool = "shovel", need = 1, drop = "snowball", opacityLight = 0,
+     itemBox = {0,0,0,1,1/8,1}},
     {id = 75, name = "chest",        title = "Chest", tex = "planks_oak", draw = "chest", hard = 2.5, tool = "axe", opacityLight = 0, chestFaces = true, itemBox = {0, 0, 0, 1, 0.875, 1}},
     {id = 69, name = "dark_oak_planks", title = "Dark Oak Wood Planks", tex = "planks_big_oak", hard = 2.0, tool = "axe"},
     {id = 47, name = "lit_furnace",   facing = "furnace",  title = "Furnace",              top = "furnace_top", side = "furnace_side", front = "furnace_front_on", bottom = "furnace_top", hard = 3.5, tool = "pickaxe", need = 1, light = 13, drop = "furnace"},
@@ -126,6 +141,9 @@ local defs = {
 -- tool — вид инструмента, tier — уровень (1 дерево … 4 алмаз), speed — во
 -- сколько раз быстрее рук на «своём» блоке.
 local items = {
+    {id = 325, name = "bucket",       title = "Bucket",       tex = "bucket_empty", stack = 16},
+    {id = 326, name = "water_bucket", title = "Water Bucket", tex = "bucket_water", stack = 1},
+    {id = 341, name = "snowball", title = "Snowball", tex = "snowball", stack = 64},
     {id = 256, name = "stick",           title = "Stick",              tex = "stick"},
     {id = 257, name = "coal",            title = "Coal",              tex = "coal"},
     {id = 258, name = "diamond",         title = "Diamond",              tex = "diamond"},
@@ -158,6 +176,7 @@ local items = {
     -- Семена (ItemSeeds): ПКМ по верху грядки — пшеница (crops.lua).
     {id = 294, name = "wheat_seeds",     title = "Seeds",            tex = "seeds_wheat", plants = "wheat_crop"},
     {id = 303, name = "wheat",           title = "Wheat",            tex = "wheat"},
+    {id = 320, name = "bread",           title = "Bread",            tex = "bread", food = 5, sat = 0.6},
     -- Мотыги (ItemHoe): ПКМ по земле или траве — грядка, износ 1 за вспашку.
     -- Прочность — ToolMaterial 1.7.10 (uses = maxUses + 1, как у остальных).
     {id = 304, name = "wood_hoe",        title = "Wooden Hoe",       tex = "wood_hoe",        tool = "hoe", tier = 1, uses = 60},
@@ -196,6 +215,51 @@ local items = {
     {id = 285, name = "diamond_sword",   title = "Diamond Sword",       tex = "diamond_sword",   tool = "sword",   tier = 4, speed = 1.5, uses = 1562},
 }
 
+-- Stable custom IDs; previous block IDs and world format are unchanged.
+B.shapeMaterials = {"stone","sandstone","cobblestone","brick","stonebrick",
+    "planks","spruce_planks","birch_planks","jungle_planks","acacia_planks","dark_oak_planks",
+    "nether_brick","quartz"}
+B.logMaterials={"log","birch_log","spruce_log","jungle_log","acacia_log","dark_oak_log"}
+defs[#defs+1]={id=110,name="glass_pane",title="Glass Pane",tex="glass_pane_face",top="glass_pane_top",draw="pane",hard=0.3,drop="none"}
+defs[#defs+1]={id=111,name="iron_bars",title="Iron Bars",tex="iron_bars",draw="pane",hard=5,tool="pickaxe",need=1}
+-- Fence IDs occupy an unused range; save format and old IDs stay unchanged.
+B.fenceWoods={
+    {"oak","planks","Oak"},{"spruce","spruce_planks","Spruce"},{"birch","birch_planks","Birch"},
+    {"jungle","jungle_planks","Jungle"},{"acacia","acacia_planks","Acacia"},{"dark_oak","dark_oak_planks","Dark Oak"}
+}
+local noFence={pumpkin=true,lit_pumpkin=true,melon=true,barrier=true}
+for _,d in ipairs(defs) do if noFence[d.name] then d.noFenceConnect=true end end
+for i,w in ipairs(B.fenceWoods) do
+    local tex="planks_"..(w[1]=="dark_oak" and "big_oak" or w[1])
+    for j,kind in ipairs({"fence","fence_gate"}) do
+        defs[#defs+1]={id=111+(i-1)*2+j,name=w[1].."_"..kind,title=w[3]..(j==1 and " Fence" or " Fence Gate"),
+            tex=tex,draw=kind,hard=2.0,tool="axe",sound="wood",fixtureFaces=j==1 and 2 or nil}
+    end
+end
+local logMaterial={}
+for _,name in ipairs(B.logMaterials) do
+    logMaterial[name]=true
+    B.shapeMaterials[#B.shapeMaterials+1]=name
+end
+local bases = {}
+for _, d in ipairs(defs) do bases[d.name]=d end
+for i,name in ipairs(B.shapeMaterials) do
+    local d=bases[name]
+    if d then
+        for j, variant in ipairs({"slab","vertical","stairs"}) do
+            if variant~="stairs" or name~="stone" and not logMaterial[name] then
+                local b={}
+                for k,v in pairs(d) do b[k]=v end
+                b.id=400+(i-1)*3+(j-1)
+                b.name=name..(variant=="vertical" and "_vertical_slab" or "_"..variant)
+                b.title=d.title..({slab=" Slab", vertical=" Vertical Slab", stairs=" Stairs"})[variant]
+                b.base=name; b.shape=variant; b.draw="shape"; b.drop=nil
+                b.logSlab=logMaterial[name] == true
+                defs[#defs+1]=b
+            end
+        end
+    end
+end
 B.byId = {}
 B.byName = {}
 B.list = {}        -- блоки по порядку номеров (для каталога и иконок)
@@ -205,13 +269,14 @@ B.itemList = {}
 -- горячих циклах, поэтому это плоские массивы чисел/булевых, а не поля записей.
 B.opaque = {}      -- глухой куб: прячет соседние грани и не пропускает свет
 B.solid = {}       -- твёрдый для ходьбы
+B.doubleShape = {}
 B.drawKind = {}    -- 0 нет, 1 куб, 2 вырез, 3 крест, 4 жидкость, 5 факел
 B.emit = {}        -- свет блока 0..15
 B.absorb = {}      -- сколько свет теряет, проходя сквозь (1 — воздух)
 B.facing = {}     -- [id] = true — лицевая сторона по метаданным (печь, тыква)
 B.faceTile = {}    -- [id] = {верх, низ, север, юг, запад, восток} — номера плиток атласа
 
-local KIND = {solid = 1, cutout = 2, cross = 3, liquid = 4, torch = 5, door = 6, ladder = 7, trapdoor = 8, farmland = 9, crops = 10, chest = 11}
+local KIND = {solid = 1, cutout = 2, cross = 3, liquid = 4, torch = 5, door = 6, ladder = 7, trapdoor = 8, farmland = 9, crops = 10, chest = 11, shape = 12, snow_layer = 13, pane = 14, fence=15, fence_gate=16}
 
 for i = 0, 1023 do
     B.opaque[i] = false
@@ -228,7 +293,9 @@ for _, d in ipairs(defs) do
     B.byId[d.id] = d
     B.byName[d.name] = d
     B.list[#B.list + 1] = d
+    assert(not B.drawKind[d.id] or B.drawKind[d.id]==0,"duplicate block ID "..d.id)
     B.drawKind[d.id] = KIND[d.draw]
+    if d.shape=="slab" or d.shape=="vertical" then B.doubleShape[d.id]=true end
     B.opaque[d.id] = d.draw == "solid"
     B.solid[d.id] = d.solid ~= false and d.draw ~= "cross" and d.draw ~= "crops"
     B.emit[d.id] = d.light or 0
@@ -237,13 +304,61 @@ for _, d in ipairs(defs) do
     else B.absorb[d.id] = 1 + (d.opacityLight or 0) end
 end
 
+-- Internal world-only IDs. The ordered pair stays in the existing 10-bit
+-- block ID, while metadata describes the plane and which half is first.
+-- Use the stable slab ID offsets, not atlas or registration order.
+local mixedLookup={}
+local function pairKey(a,b) return a*1024+b end
+function B.mixedId(first,second) return mixedLookup[pairKey(first,second)] end
+B.mixed={}
+local nextExtended=820
+for i=0,#B.shapeMaterials-1 do for j=0,#B.shapeMaterials-1 do
+    local a,b=B.byId[400+i*3],B.byId[400+j*3]
+    if i~=j and a and b then
+        -- Keep every legacy (0..12) pair at its old ID. New pairs use a
+        -- separate allocated range without expanding the world format.
+        local id
+        if i<=12 and j<=12 then id=600+i*16+j
+        else id=nextExtended;nextExtended=nextExtended+1 end
+        assert(id<1024 and not B.byId[id])
+        mixedLookup[pairKey(a.id,b.id)]=id
+        local harder = (a.hard or 0) >= (b.hard or 0) and a or b
+        B.mixed[id]={a.id,b.id}
+        B.byId[id]={id=id, name="mixed_slab", title=a.title.." + "..b.title,
+            shape="mixed", draw="shape", hard=harder.hard, tool=harder.tool, need=harder.need,
+            tex=a.tex, sound=a.sound, stack=64}
+        B.drawKind[id], B.solid[id], B.opaque[id], B.absorb[id]=12,true,true,15
+    end
+end end
+
 -- Группы для листвы и деревьев (plants.lua, trees.lua): что держит листву
 -- (бревно), что листва, что саженец и какой породы.
 B.isLog, B.isLeaves, B.isSapling = {}, {}, {}
 B.sapling = {}      -- [id саженца] = порода
-for _, n in ipairs({"log", "birch_log", "spruce_log", "jungle_log", "acacia_log", "dark_oak_log"}) do
-    B.isLog[B.byName[n].id] = true
+for _,n in ipairs(B.logMaterials) do B.isLog[B.byName[n].id]=true end
+
+-- 0 (including old saves/worldgen): stands along Y. A side click
+-- chooses the axis it points out from, independently of player yaw.
+function B.logMeta(nx,ny,nz)
+    return nx~=0 and 4 or nz~=0 and 8 or 0
 end
+function B.logAxis(meta)
+    local axis=(meta or 0)&12
+    return axis==4 and 1 or axis==8 and 3 or 2
+end
+-- A vertical log slab is the same half-log rotated by a quarter turn:
+-- the wood axis is perpendicular to the two full-height cut faces.
+function B.logSlabAxis(id,meta)
+    local d=B.byId[id]
+    if not d or not d.logSlab then return nil end
+    if d.shape~="vertical" then return 2 end
+    return ((meta or 0)&2)==0 and 1 or 3
+end
+
+function B.logTile(tiles,meta,axis)
+    return axis==B.logAxis(meta) and tiles.top or tiles.side
+end
+
 for _, n in ipairs({"leaves", "birch_leaves", "spruce_leaves", "jungle_leaves", "acacia_leaves", "dark_oak_leaves"}) do
     B.isLeaves[B.byName[n].id] = true
 end
@@ -347,6 +462,23 @@ function B.facingSelfCheck()
     local all = ok and pumpkin and legacy
     return string.format("FACINGCHECK: %s печь=%s тыква=%s старая=%s", all and "PASS" or "FAIL", tostring(ok),
         tostring(pumpkin), tostring(legacy))
+end
+
+-- Faces use the standard block order: -Y, +Y, -Z, +Z, -X, +X.
+-- An explicit bit mask overrides the full opaque block default.
+-- Material solidity is separate from B.solid (voxel collision broad phase).
+-- Hinged models remain wooden; a thin snow layer has non-solid material.
+function B.materialIsSolid(id)
+    local d=B.byId[id]
+    if d and d.materialSolid~=nil then return d.materialSolid end
+    return B.solid[id]==true
+end
+
+function B.supportsFixture(id,face)
+    local d=B.byId[id]
+    local mask=d and d.fixtureFaces
+    if mask~=nil then return (mask & (1<<face))~=0 end
+    return B.opaque[id] or false
 end
 
 function B.title(id)

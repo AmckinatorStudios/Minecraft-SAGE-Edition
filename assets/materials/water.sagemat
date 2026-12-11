@@ -1,9 +1,12 @@
 {
-  "cull": "none",
-  "opacity": 0.95,
-  "vertexShader": "assets/shaders/water.vert",
-  "fragmentShader": "assets/shaders/water.frag",
+  "cull": "back",
+  "opacity": 0.99,
+  "blend": "alpha",
+  "vertexShader": "assets/shaders/fluid.vert",
+  "fragmentShader": "assets/shaders/fluid.frag",
   "textures": {
+    "uStill": "assets/textures/fluid/water_still.png",
+    "uFlow": "assets/textures/fluid/water_flow.png",
     "uLightCells": "sagecraft_lightmap"
   },
   "params": {}

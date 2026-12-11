@@ -1,0 +1,13 @@
+{
+  "cull": "none",
+  "filtering": "nearest",
+  "vertexShader": "assets/shaders/chunk.vert",
+  "fragmentShader": "assets/shaders/chunk.frag",
+  "textures": {
+    "uAtlas": "sagecraft_avatar_world_skin",
+    "uLightCells": "sagecraft_lightmap"
+  },
+  "params": {
+    "uEntityLight": 1
+  }
+}

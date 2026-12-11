@@ -51,7 +51,7 @@ function F.update(dt)
         local e = list[i]
         local done = false
         e.acc = e.acc + dt
-        while e.acc >= TICK and not done do
+        while not require("coop").guest() and e.acc >= TICK and not done do
             e.acc = e.acc - TICK
             e.prevY = e.y
             e.vy = (e.vy - GRAVITY) * DRAG
@@ -70,7 +70,7 @@ function F.update(dt)
         if done then
             table.remove(list, i)
         else
-            local y = e.prevY + (e.y - e.prevY) * (e.acc / TICK)
+            local y = e.prevY + (e.y - e.prevY) * (require("coop").guest() and math.min(1,e.acc/.2) or e.acc / TICK)
             e.obj.Transform.Position = Vec3(e.x + 0.5, y + 0.5, e.z + 0.5)
             local Light = require "lightmap"
             Light.applyLevels(e.obj, Light.levels(e.x + 0.5, y + 0.98 * 0.66, e.z + 0.5))
@@ -86,4 +86,37 @@ end
 -- Сколько тел сейчас в полёте (для проверок).
 function F.count() return #list end
 
+local netSerial=0
+function F.netState()
+    local out={}
+    for _,e in ipairs(list) do
+        if not e.networkId then netSerial=netSerial+1;e.networkId=netSerial end
+        if #out>=128 then break end
+        out[#out+1]={key=e.networkId,id=e.id,x=e.x,y=e.y,z=e.z}
+    end
+    return out
+end
+function F.netSync(states,keep)
+    local byId,seen={},{}
+    for _,e in ipairs(list) do if e.networkId then byId[e.networkId]=e end end
+    for _,d in ipairs(states) do
+        local e=byId[d.key]
+        if not e then F.spawn(d.id,d.x,d.y,d.z);e=list[#list];e.networkId=d.key end
+        e.prevY=e.y;e.x,e.y,e.z,e.acc=d.x,d.y,d.z,0;seen[e]=true
+    end
+    for i=#list,1,-1 do
+        if not keep and not seen[list[i]] then
+            local e=list[i];DestroyObject(e.obj);if e.shadow then require("shadows").destroy(e.shadow) end
+            table.remove(list,i)
+        end
+    end
+end
+function F.netRemove(id)
+    -- Preserve live objects without reapplying serialized fields.
+    local target
+    for _,e in ipairs(list) do if e.networkId==id then target=e;break end end
+    if not target then return end
+    DestroyObject(target.obj);if target.shadow then require("shadows").destroy(target.shadow) end
+    for i=#list,1,-1 do if list[i]==target then table.remove(list,i);break end end
+end
 return F
